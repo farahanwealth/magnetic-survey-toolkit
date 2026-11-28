@@ -1,0 +1,78 @@
+{
+  "crs": "EPSG:32633",
+  "origin": [
+    601000.0,
+    5207000.0
+  ],
+  "time_zone": "Europe/Vienna",
+  "inducing_field": {
+    "F": 48734.09864950649,
+    "I": 63.69663659708495,
+    "D": 4.991052503255339
+  },
+  "sources": [
+    {
+      "east": 180.0,
+      "north": 260.0,
+      "depth": 18.0,
+      "radius": 6.0,
+      "magnetization": {
+        "susceptibility": 0.08,
+        "remanent_intensity": 0.0,
+        "remanent_inclination": 0.0,
+        "remanent_declination": 0.0
+      },
+      "type": "sphere"
+    },
+    {
+      "east": 380.0,
+      "north": 200.0,
+      "strike": 35.0,
+      "length": 500.0,
+      "thickness": 5.0,
+      "depth_top": 10.0,
+      "depth_extent": 60.0,
+      "dip": 75.0,
+      "n_steps": 20,
+      "magnetization": {
+        "susceptibility": 0.03,
+        "remanent_intensity": 0.0,
+        "remanent_inclination": 0.0,
+        "remanent_declination": 0.0
+      },
+      "type": "dyke"
+    },
+    {
+      "east": 470.0,
+      "north": 320.0,
+      "length": 60.0,
+      "width": 40.0,
+      "depth_top": 12.0,
+      "depth_bottom": 35.0,
+      "strike": 0.0,
+      "magnetization": {
+        "susceptibility": 0.01,
+        "remanent_intensity": 1.5,
+        "remanent_inclination": -30.0,
+        "remanent_declination": 170.0
+      },
+      "type": "block"
+    }
+  ],
+  "noise_std_nT": 0.3,
+  "spike_rows": [
+    201,
+    250,
+    1150,
+    1643,
+    1819,
+    2499
+  ],
+  "missing_rows": [
+    65,
+    192,
+    890,
+    1812
+  ],
+  "seed": 42
+}

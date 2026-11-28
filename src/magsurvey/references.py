@@ -1,0 +1,144 @@
+"""Reference register: the scientific basis of every implemented method.
+
+Keys are cited by operations (``OperationSpec.references``) and in docstrings.
+``verified`` records how the bibliographic details were checked:
+
+* ``"web"``     – confirmed against a publisher/catalogue record during development;
+* ``"oracle"``  – a software reference whose implementation was used as a test oracle;
+* ``"standard"`` – a standard textbook/paper whose details are from the developers'
+  knowledge and should be checked against the publisher record before formal
+  citation.
+
+``docs/REFERENCES.md`` is generated from this module.
+"""
+
+from __future__ import annotations
+
+REFERENCES: dict[str, dict[str, str]] = {
+    "Alken2021": {"citation": "Alken, P., Thébault, E., Beggan, C. D., et al. (2021). International Geomagnetic "
+                  "Reference Field: the thirteenth generation. Earth, Planets and Space, 73, 49.",
+                  "used_for": "IGRF background (previous generation)", "verified": "standard"},
+    "Beggan2026": {"citation": "Beggan, C. D., et al. (2026). International Geomagnetic Reference Field: the "
+                   "fourteenth generation. Earth, Planets and Space, 78, 127. doi:10.1186/s40623-025-02360-0. "
+                   "Coefficients: IAGA V-MOD, NOAA NCEI igrf14coeffs.txt; Zenodo doi:10.5281/zenodo.14012302.",
+                   "used_for": "IGRF-14 main-field model and coefficient file", "verified": "web"},
+    "Baranov1957": {"citation": "Baranov, V. (1957). A new method for interpretation of aeromagnetic maps: "
+                    "pseudo-gravimetric anomalies. Geophysics, 22(2), 359–383.",
+                    "used_for": "Reduction to the pole", "verified": "standard"},
+    "BaranovNaudy1964": {"citation": "Baranov, V., & Naudy, H. (1964). Numerical calculation of the formula of "
+                         "reduction to the magnetic pole. Geophysics, 29(1), 67–79.",
+                         "used_for": "Reduction to the pole", "verified": "standard"},
+    "BeatonTukey1974": {"citation": "Beaton, A. E., & Tukey, J. W. (1974). The fitting of power series, meaning "
+                        "polynomials, illustrated on band-spectroscopic data. Technometrics, 16(2), 147–185.",
+                        "used_for": "Bisquare robust regression (polynomial regional)", "verified": "standard"},
+    "Bhattacharyya1964": {"citation": "Bhattacharyya, B. K. (1964). Magnetic anomalies due to prism-shaped bodies "
+                          "with arbitrary polarization. Geophysics, 29(4), 517–531.",
+                          "used_for": "Prism forward model", "verified": "standard"},
+    "Blakely1995": {"citation": "Blakely, R. J. (1995). Potential Theory in Gravity and Magnetic Applications. "
+                    "Cambridge University Press.",
+                    "used_for": "Dipole field, wavenumber-domain filters, continuation, RTP, FFT practice",
+                    "verified": "standard"},
+    "BlakelySimpson1986": {"citation": "Blakely, R. J., & Simpson, R. W. (1986). Approximating edges of source "
+                           "bodies from magnetic or gravity anomalies. Geophysics, 51(7), 1494–1498.",
+                           "used_for": "Horizontal-gradient maxima", "verified": "standard"},
+    "Briggs1974": {"citation": "Briggs, I. C. (1974). Machine contouring using minimum curvature. Geophysics, "
+                   "39(1), 39–48.", "used_for": "Minimum-curvature gridding", "verified": "standard"},
+    "CordellGrauch1985": {"citation": "Cordell, L., & Grauch, V. J. S. (1985). Mapping basement magnetization zones "
+                          "from aeromagnetic data in the San Juan Basin, New Mexico. In W. J. Hinze (Ed.), The "
+                          "Utility of Regional Gravity and Magnetic Anomaly Maps (pp. 181–197). SEG.",
+                          "used_for": "Horizontal gradient over contacts", "verified": "standard"},
+    "Hampel1974": {"citation": "Hampel, F. R. (1974). The influence curve and its role in robust estimation. "
+                   "Journal of the American Statistical Association, 69(346), 383–393.",
+                   "used_for": "Hampel spike test", "verified": "standard"},
+    "IglewiczHoaglin1993": {"citation": "Iglewicz, B., & Hoaglin, D. C. (1993). How to Detect and Handle Outliers. "
+                            "ASQC Quality Press.", "used_for": "Modified z-score", "verified": "standard"},
+    "Leys2013": {"citation": "Leys, C., Ley, C., Klein, O., Bernard, P., & Licata, L. (2013). Detecting outliers: "
+                 "Do not use standard deviation around the mean, use absolute deviation around the median. Journal "
+                 "of Experimental Social Psychology, 49(4), 764–766.", "used_for": "MAD-based scale",
+                 "verified": "standard"},
+    "Li2008": {"citation": "Li, X. (2008). Magnetic reduction-to-the-pole at low latitudes: Observations and "
+               "considerations. The Leading Edge, 27(8), 990–1002.", "used_for": "Low-latitude RTP discussion",
+               "verified": "standard"},
+    "Luyendyk1997": {"citation": "Luyendyk, A. P. J. (1997). Processing of airborne magnetic data. AGSO Journal of "
+                     "Australian Geology & Geophysics, 17(2), 31–38.",
+                     "used_for": "Processing sequence, diurnal correction, tie-line levelling", "verified": "web"},
+    "MacLeod1993": {"citation": "MacLeod, I. N., Jones, K., & Dai, T. F. (1993). 3-D analytic signal in the "
+                    "interpretation of total magnetic field data at low magnetic latitudes. Exploration Geophysics, "
+                    "24(4), 679–688. doi:10.1071/EG993679.",
+                    "used_for": "Analytic signal at low latitude; pseudo-inclination concept", "verified": "web"},
+    "MillerSingh1994": {"citation": "Miller, H. G., & Singh, V. (1994). Potential field tilt — a new concept for "
+                        "location of potential field sources. Journal of Applied Geophysics, 32(2–3), 213–217.",
+                        "used_for": "Tilt derivative", "verified": "standard"},
+    "Minty1991": {"citation": "Minty, B. R. S. (1991). Simple micro-levelling for aeromagnetic data. Exploration "
+                  "Geophysics, 22(4), 591–592. doi:10.1071/EG991591.", "used_for": "Microlevelling",
+                  "verified": "web"},
+    "Nabighian1972": {"citation": "Nabighian, M. N. (1972). The analytic signal of two-dimensional magnetic bodies "
+                      "with polygonal cross-section: its properties and use for automated anomaly interpretation. "
+                      "Geophysics, 37(3), 507–517.", "used_for": "Analytic signal", "verified": "standard"},
+    "Nagy2000": {"citation": "Nagy, D., Papp, G., & Benedek, J. (2000). The gravitational potential and its "
+                 "derivatives for the prism. Journal of Geodesy, 74, 552–560.",
+                 "used_for": "Closed-form prism kernels", "verified": "standard"},
+    "Oni2021": {"citation": "Oni, O. A., & Aizebeokhai, A. P. (2021). Aeromagnetic data for investigating mineral "
+                "and groundwater resource potential in the Benin-arm, Anambra basin Nigeria. Mendeley Data, V1. "
+                "doi:10.17632/g7g6rrjw9j.1 (CC BY 4.0).",
+                "used_for": "Real-data check: sheets 266-267 residual magnetic intensity (not redistributed)",
+                "verified": "web"},
+    "Osagie2020": {"citation": "Osagie, A. (2020). Aeromagnetic data over Nigeria (extract of EMAG2v3). Mendeley "
+                   "Data, V2. doi:10.17632/vyjc972kzb.2 (CC BY 4.0).",
+                   "used_for": "Real-data check: role suggestion, no-data detection, geographic lattice",
+                   "verified": "web"},
+    "Reeves2005": {"citation": "Reeves, C. (2005). Aeromagnetic Surveys: Principles, Practice and Interpretation. "
+                   "Geosoft (e-book).", "used_for": "Survey practice, cell-size rule of thumb",
+                   "verified": "standard"},
+    "Reid1990": {"citation": "Reid, A. B., Allsop, J. M., Granser, H., Millett, A. J., & Somerton, I. W. (1990). "
+                 "Magnetic interpretation in three dimensions using Euler deconvolution. Geophysics, 55(1), 80–91.",
+                 "used_for": "Euler deconvolution", "verified": "standard"},
+    "Roest1992": {"citation": "Roest, W. R., Verhoef, J., & Pilkington, M. (1992). Magnetic interpretation using "
+                  "the 3-D analytic signal. Geophysics, 57(1), 116–125.", "used_for": "3-D analytic signal",
+                  "verified": "standard"},
+    "Salem2007": {"citation": "Salem, A., Williams, S., Fairhead, J. D., Ravat, D., & Smith, R. (2007). Tilt-depth "
+                  "method: A simple depth estimation method using first-order magnetic derivatives. The Leading "
+                  "Edge, 26(12), 1502–1505.", "used_for": "Tilt zero contour over contacts",
+                  "verified": "standard"},
+    "SmithWessel1990": {"citation": "Smith, W. H. F., & Wessel, P. (1990). Gridding with continuous curvature "
+                        "splines in tension. Geophysics, 55(3), 293–305.", "used_for": "Tension in gridding",
+                        "verified": "standard"},
+    "SpectorGrant1970": {"citation": "Spector, A., & Grant, F. S. (1970). Statistical models for interpreting "
+                         "aeromagnetic data. Geophysics, 35(2), 293–302.",
+                         "used_for": "Radially averaged power spectrum and spectral depth", "verified": "standard"},
+    "Thompson1982": {"citation": "Thompson, D. T. (1982). EULDPH: A new technique for making computer-assisted "
+                     "depth estimates from magnetic data. Geophysics, 47(1), 31–37.",
+                     "used_for": "Euler deconvolution (profiles)", "verified": "standard"},
+    "Tukey1977": {"citation": "Tukey, J. W. (1977). Exploratory Data Analysis. Addison-Wesley.",
+                  "used_for": "Running medians (median-of-3 spike test)", "verified": "standard"},
+    "Verduzco2004": {"citation": "Verduzco, B., Fairhead, J. D., Green, C. M., & MacKenzie, C. (2004). New insights "
+                     "into magnetic derivatives for structural mapping. The Leading Edge, 23(2), 116–119.",
+                     "used_for": "Horizontal derivative of tilt", "verified": "standard"},
+    "Wijns2005": {"citation": "Wijns, C., Perez, C., & Kowalczyk, P. (2005). Theta map: Edge detection in magnetic "
+                  "data. Geophysics, 70(4), L39–L43.", "used_for": "Theta map", "verified": "standard"},
+    "Yarger1978": {"citation": "Yarger, H. L., Robertson, R. R., & Wentland, R. L. (1978). Diurnal drift removal "
+                   "from aeromagnetic data using least squares. Geophysics, 43(6), 1148–1156.",
+                   "used_for": "Least-squares network adjustment of line levels", "verified": "standard"},
+    "Harmonica": {"citation": "Fatiando a Terra Project et al. Harmonica: forward modelling, inversion and "
+                  "processing of gravity and magnetic data (v0.7). https://www.fatiando.org/harmonica",
+                  "used_for": "Independent test oracle (prism, dipole, FFT filters)", "verified": "oracle"},
+    "ppigrf": {"citation": "Laundal, K. M. ppigrf: Pure Python IGRF (v2.1). https://github.com/IAGA-VMOD/ppigrf",
+               "used_for": "Independent test oracle (IGRF-14)", "verified": "oracle"},
+}
+
+
+def cite(key: str) -> str:
+    return REFERENCES.get(key, {}).get("citation", key)
+
+
+def register_markdown() -> str:
+    lines = ["# Reference register", "",
+             "Generated from `src/magsurvey/references.py`. Verification: **web** = confirmed against a publisher "
+             "or catalogue record during development; **oracle** = software used as an independent test oracle; "
+             "**standard** = standard reference whose bibliographic details should be checked against the "
+             "publisher record before formal citation.", "",
+             "| Key | Reference | Used for | Verification |", "|---|---|---|---|"]
+    for k in sorted(REFERENCES):
+        r = REFERENCES[k]
+        lines.append(f"| {k} | {r['citation']} | {r['used_for']} | {r['verified']} |")
+    return "\n".join(lines) + "\n"

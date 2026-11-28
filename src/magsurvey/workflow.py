@@ -1,0 +1,433 @@
+"""The processing workflow as the user interface presents it.
+
+Operations are registered by category (``ops.py``). Students, however, think in
+terms of the *processing chain*: import → quality control → corrections →
+gridding → enhancement → interpretation. This module defines that chain
+(:data:`STAGES`), places every registered operation in exactly one stage, and
+holds short teaching notes for each operation (:data:`LEARN`): when to use it,
+what commonly goes wrong, and how to check the result.
+
+Nothing here runs or changes data; it is guidance only. It has no Qt dependency
+so it can be tested and reused (e.g. by documentation generators).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Stage:
+    key: str
+    number: int
+    title: str
+    #: Short label for the workflow rail.
+    short: str
+    #: One line explaining the purpose of the stage.
+    purpose: str
+    #: (group title, operation names) in the order they are usually used.
+    groups: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: Interface actions that are not registry operations (dialogs), e.g. "import_table".
+    actions: tuple[str, ...] = ()
+    #: Dataset kind most operations of the stage need ("survey", "grid" or "" for none).
+    needs: str = ""
+
+    @property
+    def operations(self) -> tuple[str, ...]:
+        return tuple(op for _, ops in self.groups for op in ops)
+
+
+STAGES: tuple[Stage, ...] = (
+    Stage("import", 1, "Import & declare", "Import",
+          "Bring data in and declare what it is: coordinates, units and field kind.",
+          (("Declare and convert", ("io.declare_metadata", "io.project_coordinates")),),
+          actions=("import_table", "import_grid")),
+    Stage("qc", 2, "Quality control", "QC",
+          "Flag spikes, gaps, duplicates and bad positions. Flags never delete data.",
+          (("Check", ("qc.run_checks", "qc.identify_lines")), ("Edit (explicit)", ("qc.apply_flags",))),
+          needs="survey"),
+    Stage("correct", 3, "Corrections", "Correct",
+          "Remove time variations and the main field, then level the lines.",
+          (("Field corrections", ("corrections.diurnal", "corrections.igrf_parameters", "corrections.igrf_removal")),
+           ("Levelling", ("corrections.tie_line_levelling",))),
+          needs="survey"),
+    Stage("grid", 4, "Gridding", "Grid",
+          "Interpolate the readings onto a regular grid, then clean line-parallel noise.",
+          (("Make a grid", ("gridding.grid", "gridding.from_lattice")),
+           ("Clean the grid", ("corrections.microlevelling",))),
+          needs="survey"),
+    Stage("enhance", 5, "Enhance", "Enhance",
+          "Transforms and filters that make sources easier to see.",
+          (("Reduce to pole / equator", ("transforms.reduce_to_pole", "transforms.reduce_to_equator")),
+           ("Derivatives", ("transforms.vertical_derivative", "transforms.total_horizontal_derivative",
+                            "transforms.derivative_x", "transforms.derivative_y")),
+           ("Continuation", ("transforms.upward_continuation", "transforms.downward_continuation")),
+           ("Edge enhancement", ("enhancement.analytic_signal", "enhancement.tilt_derivative",
+                                 "enhancement.tilt_thd", "enhancement.theta_map")),
+           ("Filters", ("filters.lowpass", "filters.highpass", "filters.bandpass", "filters.directional")),
+           ("Regional–residual", ("separation.polynomial", "separation.upward_continuation",
+                                  "separation.wavelength"))),
+          needs="grid"),
+    Stage("interpret", 6, "Interpret", "Interpret",
+          "Depth estimates, edges, spectra and profiles: aids to interpretation, not answers.",
+          (("Sources and depths", ("interpretation.euler", "interpretation.edges", "analysis.power_spectrum")),
+           ("Compare and sample", ("analysis.profile", "analysis.sample_grid", "analysis.grid_difference"))),
+          needs="grid"),
+    Stage("model", 7, "Model", "Model",
+          "Forward-model synthetic data, to test methods on a known answer.",
+          (("Synthetic data", ("modelling.synthetic_survey", "modelling.synthetic_grid")),)),
+    Stage("report", 8, "Report & export", "Report",
+          "Export datasets and figures, write the processing report, save a replayable recipe.",
+          actions=("export_dataset", "report_html", "report_pdf", "export_recipe")),
+)
+
+STAGE_BY_KEY = {s.key: s for s in STAGES}
+
+#: Operations that are reached through dialogs rather than the operation panel.
+DIALOG_OPERATIONS = {"io.import_table": "import_table", "io.import_grid": "import_grid"}
+
+#: Titles and one-line descriptions of interface actions (dialogs).
+ACTIONS: dict[str, tuple[str, str]] = {
+    "import_table": ("Import survey table…", "CSV, TXT or XYZ points: column roles are suggested for you."),
+    "import_grid": ("Import grid…", "GeoTIFF, ESRI ASCII or Surfer grid."),
+    "export_dataset": ("Export selected dataset…", "CSV, XYZ, GeoPackage, GeoTIFF/ASC/GRD or a figure."),
+    "report_html": ("Processing report (HTML)…", "Every step, parameter and warning, with maps."),
+    "report_pdf": ("Processing report (PDF)…", "The same report as a PDF."),
+    "export_recipe": ("Export processing recipe…", "A replayable JSON record of the processing chain."),
+}
+
+
+def stage_of(operation: str) -> Stage | None:
+    """The stage an operation belongs to (import operations belong to 'import')."""
+    if operation in DIALOG_OPERATIONS:
+        return STAGE_BY_KEY["import"]
+    for s in STAGES:
+        if operation in s.operations:
+            return s
+    return None
+
+
+@dataclass(frozen=True)
+class Learn:
+    """Short teaching notes shown with each operation."""
+
+    use_when: tuple[str, ...] = ()
+    watch_out: tuple[str, ...] = ()
+    check: tuple[str, ...] = ()
+    #: Field kinds the main input is expected to have (a soft check shown before running).
+    expects: tuple[str, ...] = ()
+    #: Theory note in docs/theory/.
+    theory: str = ""
+
+
+_ANOM = ("anomaly", "residual", "regional")
+_T1 = "01_import_and_qc.md"
+_T2 = "02_corrections.md"
+_T3 = "03_gridding.md"
+_T4 = "04_transforms.md"
+_T5 = "05_modelling_and_interpretation.md"
+
+LEARN: dict[str, Learn] = {
+    "io.declare_metadata": Learn(
+        ("The field kind was declared wrongly at import (e.g. the values are already an anomaly).",
+         "The coordinate reference system was not declared, or was wrong."),
+        ("Only the declaration changes; no number changes. A wrong CRS moves the data on the Earth, which "
+         "also changes the IGRF values computed for it.",),
+        ("The passport above the map shows the new field kind and CRS; lon/lat grid lines fall where expected.",),
+        theory=_T1),
+    "io.project_coordinates": Learn(
+        ("Positions are longitude/latitude (degrees): project them to metres before gridding, derivatives or "
+         "filters, which need distances in metres.",
+         "Several surveys must share one projected CRS."),
+        ("'auto_utm' uses the UTM zone of the data centre. Surveys far wider than a zone (6°) are distorted "
+         "towards their edges.",),
+        ("New x_proj / y_proj columns in metres; the scale bar appears on the map.",),
+        theory=_T1),
+    "qc.run_checks": Learn(
+        ("Always, on the raw survey, before any correction.",),
+        ("Flags are suggestions. Where stations are sparse, a sharp real anomaly can look like a spike.",
+         "Set the maximum speed for your platform (about 3 m/s walking, about 90 m/s for an aircraft)."),
+        ("Inspect flagged records on the Profile tab before editing anything.",
+         "Compare the fourth-difference noise estimate per line with your instrument's specification."),
+        theory=_T1),
+    "qc.identify_lines": Learn(
+        ("Track data without line numbers (continuous GPS logging).",),
+        ("Heuristic: turns, gaps and short segments can split or merge lines.",),
+        ("Step through the lines on the Profile tab; compare the number of lines with the survey plan.",),
+        theory=_T1),
+    "qc.apply_flags": Learn(
+        ("After reviewing the flags, to remove readings you judge to be errors.",),
+        ("Edit only flags you have inspected. 'remove_rows' drops records from the new dataset (the parent keeps "
+         "them); interpolating across long gaps invents data.",),
+        ("Profile tab: compare the edited column with the original field column.",),
+        theory=_T1),
+    "corrections.diurnal": Learn(
+        ("Total-field readings with a base-station magnetometer recording during the survey.",),
+        ("Both clocks must refer to the same time (declare the time zones at import): a one-hour error ruins the "
+         "correction.",
+         "Far from the base (more than about 100 km) or near the equatorial electrojet the time variation differs "
+         "between base and survey."),
+        ("Slow drifts along and between lines should disappear; repeated readings should agree better.",),
+        expects=("total_field",), theory=_T2),
+    "corrections.igrf_parameters": Learn(
+        ("Before reduction to the pole or equator: it gives the main-field inclination I and declination D.",),
+        ("I and D change with time (secular variation): use the survey date, not today's.",),
+        ("Check one point against an online IGRF calculator (NOAA or BGS).",),
+        theory=_T2),
+    "corrections.igrf_removal": Learn(
+        ("Absolute total-field readings (about 22 000–67 000 nT) that must become a total-field anomaly.",),
+        ("Refused for data that are already anomalies, e.g. NGSA 'residual magnetic intensity'.",
+         "Heights matter: the main field changes by roughly 3F/R, i.e. 10–30 nT per km of height."),
+        ("The anomaly should vary by tens to hundreds of nT, not thousands. A remaining regional slope suggests "
+         "wrong dates or positions.",),
+        expects=("total_field",), theory=_T2),
+    "corrections.tie_line_levelling": Learn(
+        ("Line surveys flown or walked with tie lines crossing the traverse lines.",),
+        ("Needs line numbers and tie lines (a line-type column, or tie lines identified by direction).",
+         "It removes level differences only; the absolute level cannot be recovered."),
+        ("The RMS crossover misfit should drop strongly; look for outliers in the per-line corrections.",),
+        theory=_T2),
+    "gridding.grid": Learn(
+        ("Line or scattered readings that must become a regular grid for maps and transforms.",),
+        ("Cell size: about 1/4–1/5 of the line spacing. Smaller cells add no information across the lines.",
+         "Correct the readings (diurnal, IGRF, levelling) before gridding, not after."),
+        ("Show the data points on the map and look for bull's-eyes or stripes between lines.",),
+        theory=_T3),
+    "gridding.from_lattice": Learn(
+        ("Gridded products delivered as X, Y, Z points (e.g. NGSA sheets, EMAG2 extracts).",),
+        ("Refused if the points are not on a regular lattice. A lattice in degrees gives a grid in degrees, and "
+         "transforms need metres: project the points and use 'Grid survey data' instead.",),
+        ("Every node equals an input value; there is no smoothing.",),
+        theory=_T3),
+    "corrections.microlevelling": Learn(
+        ("Gridded line data that still show stripes parallel to the lines after tie-line levelling.",),
+        ("It cannot tell level errors from real geology elongated along the lines.",
+         "Give the true line direction and spacing."),
+        ("Inspect the removed-noise grid: it should show line-parallel stripes only, no geological shapes.",),
+        theory=_T2),
+    "transforms.reduce_to_pole": Learn(
+        ("Mid and high magnetic latitudes (|I| above about 15–20°): anomalies move over their sources and become "
+         "symmetric.",),
+        ("Unstable at low latitude (|I| below about 15°): use reduction to the equator or the analytic signal.",
+         "Assumes induced magnetisation unless you give a remanent direction."),
+        ("Compact bodies become single, centred highs. Strong stripes along the declination mean instability.",),
+        expects=_ANOM, theory=_T4),
+    "transforms.reduce_to_equator": Learn(
+        ("Low magnetic latitudes (|I| below about 15°), such as most of Nigeria.",),
+        ("At the equator, induced anomalies of compact bodies are lows flanked by weaker highs: a low is not "
+         "'non-magnetic'.",
+         "Bodies striking along the magnetic meridian give weak anomalies at low latitude, and RTE cannot "
+         "restore them."),
+        ("Compare with the analytic signal, which does not depend on the magnetisation direction.",),
+        expects=_ANOM, theory=_T4),
+    "transforms.vertical_derivative": Learn(
+        ("Sharpen anomalies and separate neighbouring sources; the first vertical derivative is a standard map.",),
+        ("Amplifies noise and gridding stripes (operator |k|ⁿ); upward-continue or low-pass noisy grids first. "
+         "The second derivative is much noisier.",),
+        ("Features should sharpen, not turn into noise patterns: compare with the input.",),
+        theory=_T4),
+    "transforms.total_horizontal_derivative": Learn(
+        ("Map source edges: maxima lie over steep contacts on RTP data.",),
+        ("On data that are not reduced to the pole the maxima shift off the edges.",),
+        ("Ridges should follow the steepest gradients of the input map.",),
+        theory=_T4),
+    "transforms.derivative_x": Learn(
+        ("Emphasise features striking north–south; a building block of THD and tilt.",),
+        ("Directional: features striking east–west are suppressed.",),
+        ("Compare with the north derivative.",),
+        theory=_T4),
+    "transforms.derivative_y": Learn(
+        ("Emphasise features striking east–west; a building block of THD and tilt.",),
+        ("Directional: features striking north–south are suppressed.",),
+        ("Compare with the east derivative.",),
+        theory=_T4),
+    "transforms.upward_continuation": Learn(
+        ("Suppress shallow sources and noise; compare surveys flown at different heights.",),
+        ("Stable but smoothing; continuing far upward leaves only deep and regional sources. Height is in grid "
+         "units (normally metres).",),
+        ("Amplitudes decrease and anomalies broaden; nothing should become sharper.",),
+        theory=_T4),
+    "transforms.downward_continuation": Learn(
+        ("Sharpen anomalies by moving the observation surface closer to the sources, with care.",),
+        ("Ill-posed: noise grows as exp(2π·depth/λ). Never continue below the shallowest sources; the "
+         "low-pass cut-off controls stability.",),
+        ("Ringing or checkerboard patterns mean too much depth or too short a cut-off: check the reported maximum "
+         "gain.",),
+        theory=_T4),
+    "enhancement.analytic_signal": Learn(
+        ("Locate sources whatever the magnetisation direction: useful at low latitudes and with remanence.",),
+        ("Amplitude falls quickly with depth, so deep sources look weak. Built from derivatives, so noise "
+         "is amplified.",),
+        ("At mid-latitudes the maxima should agree with the THD maxima of the RTP grid.",),
+        theory=_T4),
+    "enhancement.tilt_derivative": Learn(
+        ("Balance strong and weak anomalies; on RTP or RTE data the zero contour approximates vertical "
+         "contacts.",),
+        ("Amplifies noise in quiet areas: upward-continue by about one line spacing first.",),
+        ("Values are angles between −90° and +90°.",),
+        theory=_T4),
+    "enhancement.tilt_thd": Learn(
+        ("Edge detection that does not depend on anomaly amplitude.",),
+        ("Very sensitive to noise (a derivative of a ratio of derivatives).",),
+        ("Compare the maxima with those of the THD.",),
+        theory=_T4),
+    "enhancement.theta_map": Learn(
+        ("Edge detection normalised by the analytic signal (values 0–1).",),
+        ("Noisy where the analytic signal is small.",),
+        ("Maxima should line up with the THD maxima.",),
+        theory=_T4),
+    "filters.lowpass": Learn(
+        ("Remove short-wavelength noise and very shallow sources.",),
+        ("The cut-off is a wavelength in grid units: choose it from the power spectrum. High Butterworth orders "
+         "ring next to sharp features.",),
+        ("The difference input − output (Interpret ▸ Difference of two grids) should look like noise, not "
+         "geology.",),
+        theory=_T4),
+    "filters.highpass": Learn(
+        ("Remove a regional trend to emphasise local anomalies.",),
+        ("Long-wavelength geology is removed too, and the output has a mean near zero.",),
+        ("The removed part should be smooth.",),
+        theory=_T4),
+    "filters.bandpass": Learn(
+        ("Isolate anomalies in a wavelength band (roughly, a depth range).",),
+        ("Wavelength is not depth: a band contains contributions from sources at many depths.",),
+        ("Check the band edges against the power spectrum.",),
+        theory=_T4),
+    "filters.directional": Learn(
+        ("Remove line-parallel striping or features with a known strike.",),
+        ("Real geology with the same strike is removed as well.",),
+        ("Map the difference input − output: only the unwanted direction should appear.",),
+        theory=_T4),
+    "separation.polynomial": Learn(
+        ("Remove a smooth regional trend, e.g. a remaining main-field gradient over a small area.",),
+        ("The degree is subjective; high degrees absorb real anomalies.",),
+        ("The regional should be smooth, with no local anomalies in it.",),
+        theory=_T4),
+    "separation.upward_continuation": Learn(
+        ("A physically based regional: the field of deeper sources.",),
+        ("The continuation height decides what counts as 'regional'.",),
+        ("Local anomalies should be in the residual; the regional should be smooth.",),
+        theory=_T4),
+    "separation.wavelength": Learn(
+        ("Split regional and residual at a wavelength chosen from a break in the power spectrum.",),
+        ("Spectra of shallow and deep sources overlap, so no cut-off separates them perfectly.",),
+        ("Regional + residual must equal the input.",),
+        theory=_T4),
+    "interpretation.euler": Learn(
+        ("Estimate source positions and depths for an assumed source geometry (structural index).",),
+        ("Depth scales with the structural index: 0 contact, 1 dyke or sill edge, 2 pipe, 3 sphere. A wrong "
+         "index gives a wrong depth.",
+         "Give the observation height so that depths are measured below ground."),
+        ("Clustered solutions are meaningful; scattered ones are usually noise. Compare two structural indices.",),
+        expects=_ANOM, theory=_T5),
+    "interpretation.edges": Learn(
+        ("Pick lineaments as maxima of the total horizontal derivative.",),
+        ("These are mathematical features; calling them faults or contacts is a geological interpretation.",),
+        ("Overlay them on the RTP (or RTE) and tilt maps.",),
+        theory=_T5),
+    "analysis.power_spectrum": Learn(
+        ("Choose filter cut-offs; estimate ensemble source depths (Spector and Grant).",),
+        ("A depth from a slope is an average over many sources, and the grid must be several times wider than "
+         "the depth.",),
+        ("Look for straight segments of ln P against k; the R² of the fit is reported.",),
+        theory=_T5),
+    "analysis.profile": Learn(
+        ("Save values along a line A–B as a dataset, for modelling or figures.",),
+        ("Values are bilinearly interpolated between nodes; nothing is extrapolated.",),
+        ("Compare with a profile drawn on the map (Map ▸ Profile).",),
+        theory=_T5),
+    "analysis.sample_grid": Learn(
+        ("Compare gridded and observed values at the survey points.",),
+        ("Points outside the grid or in blanked areas get no value.",),
+        ("The difference between the sampled and observed values shows the gridding error.",),
+        theory=_T3),
+    "analysis.grid_difference": Learn(
+        ("Compare two processing choices (A − B), e.g. two gridding methods, or a filter's input and output.",),
+        ("Both grids must have the same geometry.",),
+        ("The difference should contain only what you expected the processing to change.",),
+        theory=_T5),
+    "modelling.synthetic_survey": Learn(
+        ("Test a processing chain on data whose answer you know.",),
+        ("The output is labelled SYNTHETIC. Never present it as observed data.",),
+        ("Process it as you would real data, then compare with the model.",),
+        theory=_T5),
+    "modelling.synthetic_grid": Learn(
+        ("Study how a transform behaves on known sources, without gridding error.",),
+        ("The output is labelled SYNTHETIC.",),
+        ("Compare the transform's output with what theory predicts for the model.",),
+        theory=_T5),
+}
+
+#: Extra words that find an operation in the command palette (abbreviations students use).
+KEYWORDS: dict[str, str] = {
+    "transforms.reduce_to_pole": "rtp pole reduction",
+    "transforms.reduce_to_equator": "rte equator reduction low latitude",
+    "transforms.vertical_derivative": "vd 1vd 2vd fvd dz vertical gradient",
+    "transforms.total_horizontal_derivative": "thd hgm horizontal gradient magnitude",
+    "transforms.derivative_x": "dx east derivative",
+    "transforms.derivative_y": "dy north derivative",
+    "transforms.upward_continuation": "uc upward continue",
+    "transforms.downward_continuation": "dc downward continue",
+    "enhancement.analytic_signal": "as asa analytic signal amplitude",
+    "enhancement.tilt_derivative": "tdr tilt angle",
+    "enhancement.tilt_thd": "tdr_thdr tilt horizontal derivative",
+    "enhancement.theta_map": "theta cos",
+    "corrections.igrf_removal": "igrf main field core field anomaly",
+    "corrections.igrf_parameters": "igrf inclination declination intensity i d f",
+    "corrections.diurnal": "diurnal base station time variation drift",
+    "corrections.tie_line_levelling": "tie line levelling leveling crossover misfit",
+    "corrections.microlevelling": "micro levelling leveling decorrugation stripes",
+    "interpretation.euler": "euler deconvolution depth structural index si",
+    "interpretation.edges": "edges lineaments blakely simpson maxima contacts",
+    "analysis.power_spectrum": "spectrum raps fft depth spector grant",
+    "gridding.grid": "grid gridding interpolate minimum curvature",
+    "gridding.from_lattice": "lattice xyz exact grid points",
+    "qc.run_checks": "qc spikes noise gaps quality",
+    "qc.apply_flags": "edit flags remove spikes",
+    "io.declare_metadata": "declare crs field kind metadata",
+    "io.project_coordinates": "project utm reproject coordinates",
+    "filters.lowpass": "low pass smooth",
+    "filters.highpass": "high pass",
+    "filters.bandpass": "band pass",
+    "filters.directional": "directional cosine strike destripe",
+    "separation.polynomial": "regional residual trend polynomial",
+    "separation.upward_continuation": "regional residual upward",
+    "separation.wavelength": "regional residual wavelength",
+}
+
+
+@dataclass
+class PaletteEntry:
+    """One searchable item of the command palette."""
+
+    key: str  # "op:<name>" or "action:<name>"
+    title: str
+    subtitle: str
+    words: str = ""
+    #: Short label shown on the right (e.g. the stage).
+    tag: str = ""
+    score: float = field(default=0.0, compare=False)
+
+
+def search_score(query: str, title: str, words: str = "") -> float:
+    """Simple ranked matching: title prefix > word prefix > substring > all-terms match.
+
+    Returns 0 when the item does not match. Deterministic and fast enough for a few
+    hundred entries on every key press.
+    """
+    q = query.strip().lower()
+    if not q:
+        return 1.0
+    t = title.lower()
+    hay = f"{t} {words.lower()}"
+    if t.startswith(q):
+        return 100.0 - len(t) / 100
+    tokens = hay.replace("(", " ").replace(")", " ").replace("/", " ").replace("–", " ").split()
+    if any(tok.startswith(q) for tok in tokens):
+        return 80.0 - len(t) / 100
+    if q in hay:
+        return 60.0 - len(t) / 100
+    terms = q.split()
+    if len(terms) > 1 and all(any(tok.startswith(term) for tok in tokens) for term in terms):
+        return 40.0 - len(t) / 100
+    return 0.0

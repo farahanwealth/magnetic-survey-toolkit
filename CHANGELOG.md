@@ -1,0 +1,124 @@
+# Changelog
+
+All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/);
+versioning: [SemVer](https://semver.org/).
+
+## [Unreleased]
+
+### Changed — redesigned desktop interface
+The interface was rebuilt around the processing chain, to make the toolkit easier to learn and use:
+
+- **Workflow rail.** Import → QC → Corrections → Gridding → Enhance → Interpret (+ Model, Report) as
+  stations, showing which stages have been run and which need data you do not have yet.
+- **Next-step guidance** (`magsurvey.guidance`, no Qt dependency, tested). Suggestions follow from
+  each dataset's metadata and history, each with its reason and a priority. Examples: QC before
+  corrections; diurnal correction when a base station is in the project; IGRF removal for absolute
+  values; projecting longitude/latitude before gridding; exact gridding for grids delivered as
+  points; RTP at mid/high inclination but RTE and the analytic signal below about 15°. Suggestions
+  never run anything; their pre-filled values are labelled with their source.
+- **Teaching notes for every operation** (`magsurvey.workflow.LEARN`): when to use it, common
+  mistakes, how to check the result, plus references and the theory note. Soft input checks
+  before running (e.g. "expects total-field values").
+- **Data passport** above the map: what the values are, lineage, size, unit, CRS and the
+  corrections applied.
+- **Dataset list** with field-kind chips and colours; **Details** tab (statistics, metadata,
+  provenance, lineage); readable **History**; **Activity** log with technical details on demand;
+  toast notifications.
+- **Parameter forms**: help text under each field, readable choice names, validation as you type,
+  Reset, Ctrl+Enter to run.
+- **Import dialog on one screen**: the file is read on choice or drop. Roles are shown with their
+  reasons and the preview header marks them. The field kind is chosen from descriptive cards, with
+  a hint when the values match one (never chosen for you). The CRS name is shown as you type. A
+  live checklist, checked in the background, replaces "Check import".
+- **Map**: compact toolbar, colour-scale previews, a Display menu, **side-by-side comparison** of a
+  result with its input grid (linked zoom), longitude/latitude datasets drawn in degrees, and
+  print-style figure export.
+- **Command palette** (Ctrl+K) with geophysical abbreviations (rtp, igrf, tilt, euler…);
+  **start page** with recent projects; **Example project** in one click; **New project** creates
+  the folder for you; drag-and-drop import; **light and dark themes**; a brand mark drawn from
+  dipole field lines.
+- Layouts adapt to small screens (e.g. 1280 × 720 logical pixels at 150 % scaling): tabs collapse to
+  icons, the map tools move to a second row, and side panels scale with the window.
+- Preferences (theme, recent projects) can be redirected to an INI file with `MAGSURVEY_SETTINGS`;
+  the tests use this, so they never touch the user's settings.
+
+### Fixed
+- Line surveys whose stations fall on a regular lattice (e.g. 20 m stations, 200 m lines, about 11 %
+  of nodes filled) were described as "a GRID exported as points". Gridded products now also
+  require at least half of the lattice nodes to be filled
+  (`gridding.lattice.looks_like_grid_export`).
+- The description of *Run quality-control checks* still named the Hampel filter as the spike test;
+  the default has been the median-of-3 residual.
+- Colour-bar labels of large values are whole numbers (48712, not 4.87e+04).
+
+### Fixed (earlier in this release cycle)
+- Import dialog and main window were taller than the screen at high Windows display scaling
+  (150 % on 1080p), hiding the Import button behind the taskbar. Both now fit the available screen
+  area; the dialog body scrolls and the buttons stay visible.
+- Grid sampling returned no-data for valid nodes adjacent to a gap (0 × NaN); affected the
+  cursor read-out, profiles and grid sampling.
+
+### Added
+- `gridding.from_lattice`: exact gridding of points that already lie on a regular lattice (grids
+  delivered as X,Y,Z), with no interpolation.
+- Import report and the interpolating gridder now recognise gridded products delivered as points.
+- Sniffer suggests the third column of a 3-column X,Y,Z file as the field (with a note).
+- Import dialog states plainly whether the file can be imported and what must still be declared;
+  importing without a field column is refused.
+- Survey maps with > 150 000 points are thinned for display only (stated in the title).
+- Declaration plausibility check: values declared as absolute total field with a median far from
+  Earth's 22 000–67 000 nT (or anomalies with Earth-like medians) are flagged at import (the dialog asks for
+  confirmation) and in "Declare / correct metadata".
+- Longitude/latitude graticule on projected maps (map view checkbox; on by default in reports).
+- `magrainbow` colour map (blue → green → yellow → red → magenta), now the default for anomaly maps.
+
+- Column-role suggestion understands units in brackets (`LAT(DEG)`, `TMI [nT]`), digits and separators
+  in names (`MAG4`, `Mag_Corr`, `UTM_E`), rejects index/error columns (`LON-I`, `MAG_ERR`), checks
+  candidates against values (lat within ±90, lon within ±360), falls back to value patterns (UTM-like
+  coordinates, Earth-field-like medians, times of day) and states the basis of every suggestion; other
+  possible magnetic columns are listed.
+- No-data detection of values repeated at a column's extreme (e.g. 500 in EMAG2 extracts); the import
+  dialog pre-fills them in "No-data values" once, visibly, and re-checks. CRS is pre-filled with
+  EPSG:4326 when the coordinates are longitude/latitude.
+- Import note for grids on a regular longitude/latitude lattice, with the metric cell size to re-grid at.
+
+### Fixed (continued)
+- Euler deconvolution crashed ("SVD did not converge") on grids with gaps: the north derivative was not
+  checked for missing values.
+- Numeric no-data values were matched as text, so `500` did not match `500.000` in the file.
+- Lattice detection failed for coordinates printed with few decimals (drift of the median spacing).
+
+### Changed
+- Histogram-equalised colour stretch now spans the full data range (previously clipped at the
+  1st/99th percentiles), so colour bars show the true minimum and maximum.
+- The cursor read-out no longer reports a distant record's value when the cursor is far from data.
+
+### Validated on real data
+- Sheets 266–267 residual magnetic intensity (Oni & Aizebeokhai, 2021, Mendeley Data,
+  doi:10.17632/g7g6rrjw9j.1): 611 306 points on a 100 m lattice in WGS 84 / UTM 32N reproduce the
+  published map's extent (6–7°E, 7–7.5°N), value range and anomaly pattern.
+
+## [0.1.0] — 2026-11-27
+
+First development release.
+
+### Added
+- Data model with `FieldKind` state, corrections registry and full provenance; immutable grids.
+- Operation registry with typed parameters, preconditions, versioning and warning capture.
+- Projects: raw-file preservation with SHA-256, Parquet/NPZ storage, processing history,
+  lineage, replayable recipes with bit-identity checks.
+- Import of CSV/TXT/XYZ (sniffing, Geosoft line tags, malformed/missing/sentinel reporting,
+  units, time zones, midnight rollover) and raster grids (GeoTIFF, ESRI ASCII, Surfer ASCII).
+- Export: CSV with JSON sidecar, XYZ, GeoPackage, GeoTIFF/ASC/GRD, PNG/SVG/PDF.
+- QC: median-of-3 and Hampel spike tests, fourth-difference noise, duplicates, gaps,
+  sampling, GPS speed, line identification and classification.
+- Corrections: diurnal (base station), IGRF-14 main-field removal, tie-line levelling
+  (three methods), microlevelling.
+- Gridding: minimum curvature with tension, linear, cubic, IDW, nearest; blanking.
+- Transforms: derivatives, THD, analytic signal, tilt, tilt-THD, theta; continuation;
+  RTP/RTE; Butterworth/Gaussian/directional filters; regional–residual separation;
+  radially averaged power spectrum.
+- Interpretation aids: Euler deconvolution, horizontal-gradient maxima.
+- Forward modelling: dipole, sphere, prism, block, dyke, sill, fault step; synthetic surveys.
+- PySide6 desktop GUI; command-line interface; HTML and PDF reports.
+- Theory notes, validation report, user guide, reference register.
