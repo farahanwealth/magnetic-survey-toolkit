@@ -199,11 +199,14 @@ def _bilinear_operator(spec, x, y):
     i0 = np.clip(np.floor(fy).astype(int), 0, spec.ny - 2)
     tx, ty = fx - j0, fy - i0
     n = x.size
-    rows = np.repeat(np.arange(n), 4)
-    cols = np.column_stack([i0 * spec.nx + j0, i0 * spec.nx + j0 + 1,
-                            (i0 + 1) * spec.nx + j0, (i0 + 1) * spec.nx + j0 + 1]).ravel()
+    # Each row has exactly four entries, in increasing column order: build the CSR
+    # arrays directly (no coordinate triplets), which matters for millions of points.
+    itype = np.int32 if spec.size < 2**31 - 1 and 4 * n < 2**31 - 1 else np.int64
+    base = (i0 * spec.nx + j0).astype(itype)
+    cols = np.column_stack([base, base + 1, base + spec.nx, base + spec.nx + 1]).ravel()
     vals = np.column_stack([(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty]).ravel()
-    return sp.csr_matrix((vals, (rows, cols)), shape=(n, spec.size))
+    indptr = np.arange(0, 4 * n + 1, 4, dtype=itype)
+    return sp.csr_matrix((vals, cols, indptr), shape=(n, spec.size))
 
 
 def _diff_ops(ny, nx, ratio):

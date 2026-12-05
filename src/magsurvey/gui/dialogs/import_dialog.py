@@ -18,9 +18,9 @@ import numpy as np
 from PySide6.QtCore import QThreadPool, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QPlainTextEdit, QRadioButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter,
-    QTableView, QToolButton, QVBoxLayout, QWidget,
+    QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QRadioButton, QScrollArea, QSizePolicy,
+    QSpinBox, QSplitter, QTableView, QToolButton, QVBoxLayout, QWidget,
 )
 
 from magsurvey.core.units import SUPPORTED_FIELD_UNITS
@@ -65,6 +65,8 @@ ROLE_LABELS = {
     "station": ("Station / fiducial", ""),
 }
 ROLE_ORDER = ("field", "x", "y", "lon", "lat", "time", "elevation", "line", "line_type", "station")
+#: Delimiter-combo data value meaning "laid out by an ASEG-GDF2 .dfn".
+GDF_DELIM = "__aseg_gdf2__"
 #: Short role names for the preview-table headers.
 ROLE_TAGS = {"field": "values ★", "x": "x", "y": "y", "lon": "lon", "lat": "lat", "time": "time",
              "elevation": "height", "line": "line", "line_type": "line type", "station": "station"}
@@ -77,17 +79,22 @@ TIME_KIND_LABELS = {"auto": "detect automatically", "datetime": "date and time",
                     "seconds_of_day": "seconds of day", "decimal_hours": "decimal hours", "none": "do not convert"}
 
 
+#: The dialog's checks read at most this much of a file. A larger file is checked
+#: on its first records (the report says so); the import reads all of it.
+CHECK_BYTES = 32 << 20
+
+
 def dry_run(spec: ImportSpec, allow_nodata_prefill: bool, progress=None) -> dict:
-    """Read the file as the import would (nothing is stored). With
-    ``allow_nodata_prefill``, values that look like no-data markers in the field
-    column are declared as no-data and the file is read again."""
-    ds, rep = read_table(spec)
+    """Read the file as the import would (nothing is stored); a large file only up
+    to CHECK_BYTES. With ``allow_nodata_prefill``, values that look like no-data
+    markers in the field column are declared as no-data and the file is read again."""
+    ds, rep = read_table(spec, max_bytes=CHECK_BYTES)
     prefilled: list[tuple[str, int]] = []
     fcol = spec.roles.get("field")
     sent = rep.possible_sentinels.get(fcol) if fcol else None
     if sent and allow_nodata_prefill and not spec.nodata_values:
         prefilled = [(format(float(k), "g"), n) for k, n in sent.items()]
-        ds, rep = read_table(replace(spec, nodata_values=[v for v, _ in prefilled]))
+        ds, rep = read_table(replace(spec, nodata_values=[v for v, _ in prefilled]), max_bytes=CHECK_BYTES)
     med = None
     if ds.has("field"):
         f = ds.field_values()
@@ -233,6 +240,7 @@ class ImportDialog(QDialog):
         self._conflicts: list[str] = []
         self._nodata_prefilled = False
         self._crs_prefilled = False
+        self._crs_from_proj = False
         self._last: dict | None = None
         self._last_key: str | None = None
         self._token = 0
@@ -279,6 +287,12 @@ class ImportDialog(QDialog):
         self.preview.setMinimumHeight(120)
         self.preview.verticalHeader().setDefaultSectionSize(22)
         self.preview.horizontalHeader().setMinimumHeight(38)
+        #: Columns chosen for import (None = all). Columns with a role are always imported.
+        self._columns: list[str] | None = None
+        self.cols_btn = button("Columns to import: all", icon="table")
+        self.cols_btn.setToolTip("Leave out columns you do not need: a large file then takes less time and memory. "
+                                 "Columns with a role are always imported.")
+        self.cols_btn.clicked.connect(self._choose_columns)
         self.role_combos: dict[str, QComboBox] = {}
         self.role_reason: dict[str, QLabel] = {}
         roles_grid = QGridLayout()
@@ -316,8 +330,11 @@ class ImportDialog(QDialog):
         ll.setSpacing(8)
         ll.addWidget(section("1 · Columns"))
         ll.addWidget(self.preview, 1)
-        ll.addWidget(label("Roles were suggested from the column names, units and values — check them. "
-                           "* required.", "faint", wrap=True))
+        hint_row = QHBoxLayout()
+        hint_row.addWidget(label("Roles were suggested from the column names, units and values — check them. "
+                                 "* required.", "faint", wrap=True), 1)
+        hint_row.addWidget(self.cols_btn)
+        ll.addLayout(hint_row)
         ll.addLayout(roles_grid)
         ll.addWidget(self.alt_note)
 
@@ -481,7 +498,7 @@ class ImportDialog(QDialog):
 
     # ------------------------------------------------------------------ file
     def _browse(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Survey file", "", "Text data (*.csv *.txt *.xyz *.dat);;All files (*)")
+        p, _ = QFileDialog.getOpenFileName(self, "Survey file", "", "Survey data (*.csv *.txt *.xyz *.dat *.dfn);;All files (*)")
         if p:
             self.load(p)
 
@@ -499,18 +516,33 @@ class ImportDialog(QDialog):
         self.sniff = s = sniff_file(path, delimiter=delimiter)
         self._nodata_prefilled = False
         self._crs_prefilled = False
+        self._crs_from_proj = False
         self._last = None
         self._last_key = None
+        self._columns = None
+        self._update_cols_btn()
+        gdf = s.format == "aseg_gdf2"
         for w in (self.delim, self.header):
             w.blockSignals(True)
-        self.delim.setCurrentIndex(max(0, self.delim.findData(s.delimiter)))
+        i_gdf = self.delim.findData(GDF_DELIM)
+        if i_gdf >= 0:
+            self.delim.removeItem(i_gdf)
+        if gdf:
+            self.delim.insertItem(0, "ASEG-GDF2 (.dfn)", GDF_DELIM)
+            self.delim.setCurrentIndex(0)
+        else:
+            self.delim.setCurrentIndex(max(0, self.delim.findData(s.delimiter)))
         self.header.setValue(s.header_line or 0)
         for w in (self.delim, self.header):
             w.blockSignals(False)
-        size = Path(path).stat().st_size
-        self.file_info.setText(f"{Path(path).name} · {size / 1e6:.2f} MB · {s.delimiter_name}"
-                               + (f" · header on line {s.header_line}" if s.header_line else " · no header row")
-                               + (" · line tags found" if s.has_line_tags else ""))
+        size = Path(s.path).stat().st_size
+        if gdf:
+            self.file_info.setText(f"{Path(s.path).name} · {size / 1e6:.2f} MB · ASEG-GDF2, {s.delimiter_name} "
+                                   "records laid out by its .dfn")
+        else:
+            self.file_info.setText(f"{Path(path).name} · {size / 1e6:.2f} MB · {s.delimiter_name}"
+                                   + (f" · header on line {s.header_line}" if s.header_line else " · no header row")
+                                   + (" · line tags found" if s.has_line_tags else ""))
         self.preview_model.set_frame(s.preview)
         self.preview.resizeColumnsToContents()
         try:
@@ -541,6 +573,10 @@ class ImportDialog(QDialog):
         if not self.name.text():
             self.name.setText(Path(path).stem)
         self._set_enabled(True)
+        if gdf:  # the layout comes from the .dfn, not from a delimiter or header row
+            for w in (self.delim, self.header):
+                w.setEnabled(False)
+                w.setToolTip("Set by the .dfn definition file of this ASEG-GDF2 data set.")
         self._roles_changed()
 
     def _resniff_delim(self):
@@ -562,6 +598,7 @@ class ImportDialog(QDialog):
             else:
                 lab.setText("")
         self.time_box.setVisible(bool(roles.get("time")))
+        self._update_cols_btn()
         self._changed()
 
     def _crs_changed(self, text: str) -> None:
@@ -592,8 +629,10 @@ class ImportDialog(QDialog):
 
     def spec(self) -> ImportSpec:
         roles = {r: cb.currentData() for r, cb in self.role_combos.items() if cb.currentData()}
+        delim = self.delim.currentData()
         return ImportSpec(
-            path=self.path.text(), delimiter=self.delim.currentData() or "auto",
+            path=self.path.text(), delimiter="auto" if delim in (None, GDF_DELIM) else delim,
+            format=self.sniff.format if self.sniff else "auto",
             header_line=self.header.value() or None, roles=roles, crs=self.crs.currentText().strip() or None,
             field_unit=self.unit.currentText(), field_kind=self.kind.currentData() or "unknown",
             nodata_values=[v.strip() for v in self.nodata.text().split(",") if v.strip()],
@@ -601,7 +640,67 @@ class ImportDialog(QDialog):
             time_zone=self.tz.currentText().strip() or None, date_column=self.date_col.currentData(),
             survey_date=self.survey_date.text().strip() or None, elevation_unit=self.elev_unit.currentText(),
             name=self.name.text().strip() or None, description=self.desc.text().strip(),
+            columns=list(self._columns) if self._columns is not None else None,
         )
+
+    # ------------------------------------------------------------------ columns to import
+    def _always_imported(self) -> set[str]:
+        keep = {cb.currentData() for cb in self.role_combos.values() if cb.currentData()}
+        if self.date_col.currentData():
+            keep.add(self.date_col.currentData())
+        return keep
+
+    def _update_cols_btn(self) -> None:
+        cols = self.sniff.columns if self.sniff else []
+        if self._columns is None:
+            self.cols_btn.setText(f"Columns to import: all {len(cols)}" if cols else "Columns to import: all")
+        else:
+            n = len(set(self._columns) | self._always_imported())
+            self.cols_btn.setText(f"Columns to import: {n} of {len(cols)}")
+
+    def _choose_columns(self) -> None:
+        if self.sniff is None:
+            return
+        cols = list(self.sniff.columns)
+        keep = self._always_imported()
+        chosen = set(cols if self._columns is None else self._columns) | keep
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Columns to import")
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(label("Columns with a role (and the date column) are always imported. Leaving out columns "
+                            "you do not need saves time and memory on large files.", "faint", wrap=True))
+        lst = QListWidget()
+        for c in cols:
+            it = QListWidgetItem(c + ("   (has a role)" if c in keep else ""))
+            it.setData(Qt.UserRole, c)
+            it.setCheckState(Qt.Checked if c in chosen else Qt.Unchecked)
+            if c in keep:
+                it.setFlags(it.flags() & ~Qt.ItemIsUserCheckable & ~Qt.ItemIsEnabled)
+            lst.addItem(it)
+        lay.addWidget(lst, 1)
+        row = QHBoxLayout()
+        b_all = QToolButton(text="All")
+        b_roles = QToolButton(text="Only the columns with a role")
+        for b, state in ((b_all, True), (b_roles, False)):
+            b.clicked.connect(lambda _=False, st=state: [lst.item(i).setCheckState(
+                Qt.Checked if st or lst.item(i).data(Qt.UserRole) in keep else Qt.Unchecked)
+                for i in range(lst.count())])
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        box.accepted.connect(dlg.accept)
+        box.rejected.connect(dlg.reject)
+        lay.addWidget(box)
+        dlg.resize(380, 460)
+        self._columns_dialog = dlg  # (reachable by tests)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        picked = [lst.item(i).data(Qt.UserRole) for i in range(lst.count())
+                  if lst.item(i).checkState() == Qt.Checked]
+        self._columns = None if len(picked) == len(cols) else picked
+        self._update_cols_btn()
+        self._changed()
 
     def _required(self) -> list[str]:
         """Choices the user must make before the Import button will proceed."""
@@ -614,6 +713,16 @@ class ImportDialog(QDialog):
         return todo
 
     def _prefill_crs(self) -> None:
+        # An ASEG-GDF2 PROJ record whose name matches an EPSG name exactly: pre-fill it (visible, editable,
+        # explained in the report and the checklist) when x/y are mapped and no CRS has been typed.
+        hint = self.sniff.crs_hint if self.sniff else None
+        if (hint and not self._crs_from_proj and self.role_combos["x"].currentData()
+                and self.role_combos["y"].currentData() and not self.crs.currentText().strip()):
+            self.crs.blockSignals(True)
+            self.crs.setCurrentText(hint)
+            self.crs.blockSignals(False)
+            self._update_crs_label(hint)
+            self._crs_from_proj = True
         # Longitude/latitude columns with no CRS given: pre-fill WGS 84 (visible, editable)
         if (self.role_combos["lon"].currentData() and self.role_combos["lat"].currentData()
                 and not self.role_combos["x"].currentData() and not self.crs.currentText().strip()):
@@ -709,9 +818,18 @@ class ImportDialog(QDialog):
             self.kind.set_match(set(), "")
         # report text (also used by the full-report box)
         head = [f"✓ The file can be read: {rep.n_records:,} records."]
+        if rep.sampled:
+            head = [f"✓ The first {rep.n_records:,} records can be read. Only the first "
+                    f"{rep.bytes_read / 1e6:,.0f} MB of this {rep.file_bytes / 1e6:,.0f} MB file were checked here; "
+                    "the import reads and checks all of it, which takes longer."]
         if self._crs_prefilled:
             head += ["", "ℹ Coordinates are longitude/latitude, so the CRS box was set to EPSG:4326 (WGS 84). "
                      "Change it if the documentation gives another datum."]
+        if self._crs_from_proj and self.sniff is not None:
+            head += ["", f"ℹ The CRS box was set to {self.sniff.crs_hint} from the file's "
+                     f"{self.sniff.crs_hint_source or 'PROJ record'}. {self.sniff.crs_note} Change it if the survey "
+                     "documentation says otherwise."]
+            head += [f"⚠ {c}" for c in self.sniff.crs_conflicts]
         if prefilled:
             head += ["", f"⚠ '{fcol}' contains value(s) that look like NO-DATA markers: "
                      + ", ".join(f"{v} ({n:,} records)" for v, n in prefilled)
@@ -726,7 +844,9 @@ class ImportDialog(QDialog):
         body = [ln for ln in rep.summary_lines() if not ln.startswith("WARNING: No magnetic field column")]
         self.report.setPlainText("\n".join(head + ["", "Import report:"] + body + rep.notes))
         # checklist
-        items: list[tuple[str, str]] = [("ok", f"{rep.n_records:,} records can be read")]
+        items: list[tuple[str, str]] = [("ok", f"{rep.n_records:,} records can be read" if not rep.sampled else
+                                         f"The first {rep.n_records:,} records can be read (a quick check of a "
+                                         f"{rep.file_bytes / 1e9:,.1f} GB file)")]
         if fcol:
             items.append(("ok", f"Magnetic values: '{fcol}'"))
         else:
@@ -742,12 +862,23 @@ class ImportDialog(QDialog):
         if roles.get("x") and roles.get("y"):
             crs = self.crs.currentText().strip()
             items.append(("ok" if crs else "warn", f"Coordinates {roles['x']} / {roles['y']}"
-                          + (f" in {crs}" if crs else " — no CRS declared (IGRF removal and lon/lat lines need one)")))
+                          + (f" in {crs}" if crs else " — no CRS declared (IGRF removal and lon/lat lines need one)")
+                          + (f" (from the file's {self.sniff.crs_hint_source or 'PROJ record'} — check)"
+                             if self._crs_from_proj and self.sniff is not None and crs == self.sniff.crs_hint
+                             else "")))
         elif roles.get("lon") and roles.get("lat"):
             items.append(("ok", f"Longitude/latitude {roles['lon']} / {roles['lat']}"
                           + (" (WGS 84 assumed — check)" if self._crs_prefilled else "")))
         else:
             items.append(("warn", "No coordinate columns: the data cannot be mapped (fine for a base station)"))
+        if rep.crs_check and rep.crs_check["verdict"] == "agree":
+            items.append(("ok", f"x/y agree with the longitude/latitude columns in {rep.crs_check['crs']}"))
+            datums = rep.crs_check.get("datum_candidates") or []
+            if "different datums" in rep.crs_check.get("message", ""):
+                off = (rep.crs_check["offset_east_m"] ** 2 + rep.crs_check["offset_north_m"] ** 2) ** 0.5
+                items.append(("info", f"The longitude/latitude are {off:.1f} m off the x/y everywhere: another datum"
+                              + (f", {datums[0]['name']} ({datums[0]['crs']})" if datums else "")
+                              + " (see the report)"))
         if rep.n_malformed:
             items.append(("warn", f"{rep.n_malformed:,} malformed record(s) will be excluded (listed in the report)"))
         if prefilled:
@@ -762,6 +893,9 @@ class ImportDialog(QDialog):
                 continue
             if wmsg not in shown:
                 items.append(("warn", wmsg))
+        if self.sniff is not None and self.sniff.format == "aseg_gdf2":
+            items.append(("info", f"ASEG-GDF2: {rep.delimiter} records, columns, units and NULL values from the "
+                                  ".dfn (departures from the standard are listed in the report)"))
         for n in rep.notes:
             if "GRID" in n or "lattice" in n:
                 items.append(("info", n))
@@ -769,7 +903,12 @@ class ImportDialog(QDialog):
         ready = not todo
         self.status_title.setText("Ready to import" + (" — but check the declaration" if self._conflicts else "")
                                   if ready else "Almost there — " + str(len(todo)) + " choice(s) left")
-        self.import_btn.setText(f"Import {rep.n_records:,} records")
+        if rep.sampled and rep.bytes_read:  # the whole file is imported: give its size, not the checked head's
+            est = rep.n_records * rep.file_bytes / rep.bytes_read
+            self.import_btn.setText(f"Import all (about {est / 1e6:,.1f} million records)" if est >= 1e6
+                                    else f"Import all (about {est:,.0f} records)")
+        else:
+            self.import_btn.setText(f"Import {rep.n_records:,} records")
 
     def _fill_checklist(self, items: list[tuple[str, str]]) -> None:
         clear_layout(self.checklist)
@@ -784,7 +923,7 @@ class ImportDialog(QDialog):
             lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
             row, col = i // 2, (i % 2) * 2
             self.checklist.addWidget(ic, row, col, Qt.AlignTop)
-            self.checklist.addWidget(lab, row, col + 1)
+            self.checklist.addWidget(lab, row, col + 1, Qt.AlignTop)  # level with its icon beside a long item
         self.checklist.setColumnStretch(1, 1)
         self.checklist.setColumnStretch(3, 1)
 

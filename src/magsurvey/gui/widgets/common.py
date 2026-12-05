@@ -15,10 +15,13 @@ from magsurvey.gui.icons import themed
 
 CORRECTION_LABELS = {
     "diurnal": "Diurnal",
+    "loop_drift": "Loop drift",
+    "lag": "Lag",
     "main_field": "Main field (IGRF)",
     "tie_line_levelling": "Tie-line levelled",
     "microlevelling": "Microlevelled",
     "qc_edit": "QC edited",
+    "unit_conversion": "Unit converted",
 }
 
 

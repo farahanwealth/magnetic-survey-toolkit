@@ -5,6 +5,103 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — field-data readiness
+- **ASEG-GDF2 import** (`io/aseg_gdf.py`). Columns, units, NULL values and long names are taken
+  from the `.dfn`. Records are read fixed-width, tab- or space-delimited: both readings are tried
+  and the one that misreads fewer values is used. Departures from the standard found in the ASEG's
+  own examples are accepted and listed in the import report. A `PROJ` record is turned into an EPSG
+  suggestion only on an exact name match, and is never applied silently. The `.dfn`, `.des`, `.met`
+  and `.prj` files are stored in the project with the data.
+- **IAGA-2002 observatory import** (`io/iaga2002.py`, *Import observatory data* dialog). Several day
+  files can be read at once; 99999 and 88888 are read as missing. The total field is the recorded F,
+  or is computed from G or from the vector, and the formula used is reported. The data type is
+  recorded. An observatory can be the base station of a diurnal correction, which then reports its
+  distance from the survey.
+- **Drift correction from base re-occupations** (loops) for ground surveys without a recording base.
+  It gives a table of loops with each loop's drift rate. Readings outside the loops are flagged, not
+  extrapolated.
+- **Lag (parallax) correction**, given in seconds, records or metres. Positions are interpolated
+  within each line only; new coordinate columns are added and the originals kept.
+- **Diurnal correction from base values in a column**, for contractor files with the base reading
+  merged into each record.
+- **Robust network levelling** (`network_robust`, Huber weights by iteratively reweighted least
+  squares). Every crossover's weight is in the crossover table.
+- **Levelling diagnostics:**
+  - a per-line and per-tie table of median misfit before and after;
+  - a warning when levelling makes the misfits worse, which for the ties-fixed methods names the
+    ties left with the largest misfits;
+  - crossovers where the value is missing are interpolated across gaps of up to 5 sample spacings,
+    and skipped and counted beyond that.
+- **Gridding: Grid traverse lines only** (`exclude_tie_lines`).
+- **CRS cross-check at import.** When a file has both x/y and longitude/latitude, they are compared
+  in the declared CRS. The result is *agree*, *datum* (probably different datums) or *wrong*. For a
+  wrong CRS, the EPSG zone systems in which they agree are named.
+- **QC:**
+  - the rounding step of the values is found, with a note when the noise estimate is no larger than
+    that rounding produces by itself;
+  - records at longitude = latitude = 0 are flagged (`qc_zero_position`), and IGRF removal warns
+    about them.
+- Microlevelling reports the fraction of nodes clipped at the amplitude limit.
+
+### Added — large surveys (found on Geoscience Australia's Yathong data, 24 million records)
+- **Large ASEG-GDF2 files are read in chunks** (`aseg_gdf.read_dat_file`). Numbers are converted as
+  each 32 MB chunk is read (Arrow's text-to-number conversion, several fields in parallel), so the
+  memory needed is about that of the final table, not of the text. Values the fast conversion does
+  not accept fall back, chunk by chunk, to the importer's own rules. On 12 real file sets the result
+  is identical, value for value, to the text reader's. The 7.7 GB Yathong file (24 million records)
+  could not be read before: the text reader needed about 15 times the file's size in memory. It is
+  now read in 53 s with at most 4.8 GB, on a 6-core laptop.
+- **Columns to import** (`ImportSpec.columns`; a *Columns to import* button in the dialog). Columns
+  with a role are always imported; for ASEG-GDF2 the others are not even read.
+- **The import dialog checks only the head of a large file** (`read_table(..., max_bytes=...)`) and
+  says so; the import button gives the estimated number of records. The import reads the whole file.
+- **CRS from the coordinate fields' attributes** when there is no PROJ record (`epsgcode=`, Intrepid's
+  datum and projection strings). Suggested, never applied; fields that contradict each other are
+  reported.
+- **Datum offsets within the 5 m tolerance.** A steady x/y–longitude/latitude offset larger than the
+  rounding explains is reported, with the datum (or the x/y CRS) whose transformation removes it. A
+  *datum* verdict now names the datum too, within the transformation's stated accuracy.
+- **Tie-line values** (`tie_values`) in levelling and *Grid traverse lines only*, for files that give
+  the line type as a code (e.g. 4); with no match, the error lists the values the column holds.
+- Dates held as numbers (`20230522`, as an ASEG-GDF2 `I8` field is read) are parsed as dates.
+- Projects keep loaded datasets in memory only up to about 2 GB (least recently used dropped, read
+  again from disk when needed).
+- Less memory for large surveys elsewhere too: a dataset is read back from the project with Arrow's
+  buffers released as they are converted (pandas >= 3), grid sampling works in blocks of a million
+  points, and minimum-curvature gridding builds its sparse data operator directly (32-bit indices),
+  the same matrix in about half the memory.
+- Import checks scale to tens of millions of records: duplicate rows are found by hashing the
+  coordinate and field columns, then compared exactly; sentinel values are searched only within each
+  column's range.
+
+### Fixed — found on real data
+- GXF grids: blank nodes, which GDAL returns as −1e12 without declaring them, are now set to
+  no-data. The USGS `sfemag.gxf` has 18 277 of them.
+- The sniffer took a first data record with missing-value markers (`*`) for a header row.
+- The import report repeated sniffer advice that the import settings had overridden.
+- Crossovers were lost where the field value was missing at the crossing.
+- "DEFN numbers repeated" was reported when another record type (e.g. `PROJ`) numbered its own
+  definitions from 1.
+- The import dialog re-read the whole file on every change of setting; for a 7.7 GB file each read
+  took minutes and up to 9 GB of memory.
+- Copying the raw file into the project ran in the window's thread and froze it.
+- Projects kept every dataset they had loaded in memory.
+- The tie-line levelling error "No tie lines identified" did not say what the line-type column held.
+
+### Validated on real data (0.2 work)
+- USGS Santa Fe East helicopter survey (Bankey et al., 2006): 553 943 raw records processed end to
+  end and compared with the published grid. See `docs/VALIDATION.md`.
+- The ten ASEG-GDF2 example file sets published by the ASEG: all read. Two of them name the wrong
+  CRS in their PROJ record, and the new cross-check catches both.
+- USGS Boulder (BOU) observatory files. Variation, adjusted and quasi-definitive files were read.
+  Definitive files that held no values were refused, with the reason given.
+- Geoscience Australia's Yathong survey (P5023, 2023; 24 029 501 records): imported, levelled with
+  29 957 crossovers, gridded and microlevelled, each stage compared with the contractor's channels.
+  The levelling matches the contractor's to 0.03 nT per line (levelled grids: 0.026 nT std); the
+  `igrf` channel is IGRF-13 at one date, about 39 nT from IGRF-14; the file's longitude/latitude are
+  GDA94 although labelled GDA2020. See `docs/VALIDATION.md` and `examples/ga_yathong`.
+- Geoscience Australia AWAGS 2010 line sets P431 and P432 (1.35 million records): read.
+
 ### Changed — redesigned desktop interface
 The interface was rebuilt around the processing chain, to make the toolkit easier to learn and use:
 

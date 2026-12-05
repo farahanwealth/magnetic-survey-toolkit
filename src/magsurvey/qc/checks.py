@@ -147,6 +147,31 @@ def fourth_difference_noise(values, line_ids=None) -> dict[str, float]:
     return out
 
 
+def rounding_step(values, max_decimals: int = 6, sample: int = 20000) -> float | None:
+    """The step the values were rounded to: 10**-k for the fewest decimals k that hold them all (None if none)."""
+    v = np.asarray(values, float)
+    v = v[np.isfinite(v)][:sample]
+    if v.size == 0:
+        return None
+    for k in range(max_decimals + 1):
+        s = v * 10.0**k
+        if np.max(np.abs(s - np.round(s))) < 1e-3:
+            return 10.0**-k
+    return None
+
+
+def rounding_noise_floor(step: float) -> float:
+    """The fourth-difference noise estimate that rounding to ``step`` produces by itself.
+
+    Rounding smooth values to a step q adds errors spread evenly over ±q/2
+    (σ = q/√12). The fourth difference of rounded values is a whole multiple of
+    q, and with rounding alone its MAD comes out at 2q or less, so the estimate
+    1.4826·MAD/√70 is at most 1.4826·2q/√70 ≈ 0.35q. Measurable instrument noise
+    raises it above that.
+    """
+    return MAD_TO_SIGMA * 2.0 * step / np.sqrt(70.0)
+
+
 def modified_zscore_flags(values, threshold: float = 3.5) -> tuple[np.ndarray, np.ndarray]:
     v = np.asarray(values, float)
     ok = np.isfinite(v)
@@ -294,7 +319,20 @@ def run_qc(ds, p: QCParameters) -> QCResult:
         else:
             summary["checks_skipped"]["outlier"] = ("global outlier test off (magnetic anomalies are heavy-"
                                                     "tailed; it flags real geology)")
-        summary["fourth_difference_noise_sigma"] = fourth_difference_noise(f, lines)
+        noise = fourth_difference_noise(f, lines)
+        summary["fourth_difference_noise_sigma"] = noise
+        q = rounding_step(f)
+        if q is not None and noise:
+            summary["value_rounding_step"] = q
+            floor = rounding_noise_floor(q)
+            at = [k for k, s in noise.items() if s <= floor * (1 + 1e-9)]
+            if at:
+                u = f" {ds.meta.field_unit}" if getattr(ds.meta, "field_unit", "") else ""
+                summary["noise_note"] = (
+                    f"On {len(at)} of {len(noise)} line(s) the noise estimate is at most {floor:.2g}{u}: no more "
+                    f"than rounding the values to {q:g}{u} produces by itself (rounding alone has σ = {q:g}/√12 = "
+                    f"{q / np.sqrt(12):.2g}{u}). The magnetometer noise on those lines is below the file's "
+                    "resolution and cannot be measured from these values.")
     else:
         summary["checks_skipped"]["field"] = "no field column mapped"
 
@@ -325,6 +363,10 @@ def run_qc(ds, p: QCParameters) -> QCResult:
             summary["checks_skipped"]["sampling/speed"] = "no time column mapped"
     else:
         summary["checks_skipped"]["positions"] = "no x/y columns mapped"
+    if ds.has("lon") and ds.has("lat"):
+        # (0, 0) is a common placeholder for a missing GPS fix in lon/lat as well.
+        zero_ll = (ds.values("lon") == 0) & (ds.values("lat") == 0)
+        flags["qc_zero_position"] = flags.get("qc_zero_position", np.zeros(n, dtype=bool)) | zero_ll
 
     df = pd.DataFrame(flags, index=ds.data.index)
     df["qc_any"] = df.any(axis=1) if len(df.columns) else False

@@ -279,3 +279,180 @@ def test_new_project_dialog_validates_name_and_location(app, tmp_path):
     d.name.setText("Survey 2026 ")
     assert not d.create_btn.isEnabled()  # existing non-empty folder
     d.close()
+
+
+def test_import_dialog_reads_an_aseg_gdf2_file_set(app, tmp_path):
+    from test_aseg_gdf import STANDARD_DFN, standard_dat, write_set
+
+    from magsurvey.gui.dialogs.import_dialog import GDF_DELIM, ImportDialog
+
+    dat = write_set(tmp_path, "survey", STANDARD_DFN, standard_dat())
+    d = ImportDialog(None, str(dat))
+    assert d.sniff.format == "aseg_gdf2"
+    # the layout comes from the .dfn: delimiter and header row are shown but cannot be changed
+    assert d.delim.currentData() == GDF_DELIM and not d.delim.isEnabled() and not d.header.isEnabled()
+    assert d.role_combos["x"].currentData() == "EASTING" and d.role_combos["field"].currentData() == "MAG"
+    assert d.crs.currentText() == ""
+    d.kind.setCurrentIndex(d.kind.findData("total_field"))
+    assert d._check()
+    # the PROJ record's CRS is entered visibly (and explained), never applied behind the user's back
+    assert d.crs.currentText() == "EPSG:28355"
+    assert "from the file's PROJ record" in d.report.toPlainText()
+    spec = d.spec()
+    assert spec.format == "aseg_gdf2" and spec.delimiter == "auto" and spec.crs == "EPSG:28355"
+    assert d.import_btn.text() == "Import 5 records"
+    d.close()
+
+
+def test_import_dialog_flags_a_crs_contradicted_by_the_files_own_lonlat(app, tmp_path):
+    import numpy as np
+    import pandas as pd
+    from pyproj import Transformer
+
+    from magsurvey.gui.dialogs.import_dialog import ImportDialog
+
+    rng = np.random.default_rng(0)
+    lon, lat = 153.0 + rng.uniform(-0.05, 0.05, 120), -29.43 + rng.uniform(-0.05, 0.05, 120)
+    east, north = Transformer.from_crs("EPSG:4283", "EPSG:28356", always_xy=True).transform(lon, lat)
+    path = tmp_path / "mga56.csv"
+    pd.DataFrame({"easting": east, "northing": north, "longitude": lon, "latitude": lat,
+                  "tmi": rng.normal(0, 20, 120)}).to_csv(path, index=False)
+
+    def checklist(d):
+        items = (d.checklist.itemAt(i).widget() for i in range(d.checklist.count()))
+        return [w.text() for w in items if w is not None and hasattr(w, "text") and w.text()]
+
+    d = ImportDialog(None, str(path))
+    assert d.role_combos["x"].currentData() == "easting" and d.role_combos["lon"].currentData() == "longitude"
+    d.kind.setCurrentIndex(d.kind.findData("anomaly"))
+    d.crs.setCurrentText("EPSG:28355")  # the wrong zone, as in two of the ASEG's example file sets
+    assert d._check()
+    report = d.report.toPlainText()
+    assert "CHECK YOUR DECLARATION" in report and "EPSG:28356" in report
+    assert "check the declaration" in d.status_title.text()
+    items = checklist(d)
+    assert any("do not match" in t for t in items)
+    assert "Coordinates easting / northing in EPSG:28355" in items
+    assert not any(t.startswith("No coordinate columns") for t in items)
+    d.crs.setCurrentText("EPSG:28356")
+    assert d._check()
+    items = checklist(d)
+    assert "x/y agree with the longitude/latitude columns in EPSG:28356" in items
+    assert not any(t.startswith("No coordinate columns") for t in items)
+    assert "CHECK YOUR DECLARATION" not in d.report.toPlainText()
+    d.close()
+
+
+def test_iaga_import_dialog_summarises_before_importing(app, tmp_path):
+    import numpy as np
+    from test_iaga2002 import iaga_text, xyz
+
+    from magsurvey.gui.dialogs.iaga_import import IagaImportDialog
+
+    x, y, z = xyz(20)
+    good = tmp_path / "tst.min"
+    good.write_text(iaga_text({"X": x, "Y": y, "Z": z, "F": np.full(20, 50000.0)}))
+    d = IagaImportDialog(None, [str(good)])
+    text = d.summary.toPlainText()
+    assert d.ok.isEnabled() and text.startswith("✓ Test Station (TST)")
+    assert "20 records, 2024-03-01 00:00 to 2024-03-01 00:19 UTC" in text and "scalar F" in text
+    assert d.values() == {"paths": [str(good)], "time_zone": "UTC", "f_source": "auto", "name": ""}
+    nof = tmp_path / "nof.min"
+    nof.write_text(iaga_text({"X": x, "Y": y, "Z": z, "F": np.full(20, 99999.0)}))
+    d.files.setText(str(nof))  # variation data without scalar F: refused in 'auto'
+    assert not d.ok.isEnabled() and d.summary.toPlainText().startswith("✗")
+    d.f_source.setCurrentIndex(d.f_source.findData("vector"))  # allowed when chosen, with a warning
+    assert d.ok.isEnabled() and "⚠" in d.summary.toPlainText()
+    d.files.setText(str(tmp_path / "missing.min"))
+    assert not d.ok.isEnabled()
+    d.close()
+
+
+def test_a_large_file_is_checked_on_its_head_and_imported_in_the_background(app, tmp_path, monkeypatch):
+    """The dialog checks only the head of a large file and says so; copying the raw file and the
+    import itself run in background threads; the import reads every record."""
+    from PySide6.QtWidgets import QDialog
+    from test_aseg_gdf import write_set
+
+    from magsurvey.gui import main_window as mw
+    from magsurvey.gui.dialogs import import_dialog as idlg
+
+    attrs = "IntrepidDatumString=GDA2020, IntrepidProjectionString=SUTM55, IntrepidCoordinateTypeString=EN"
+    dfn = (f"DEFN 1 ST=RECD,RT=; line: I8: NULL=-999999, NAME=line_number\n"
+           f"DEFN 2 ST=RECD,RT=; EASTING: E18.10: NULL=-9.9999999999e+32, NAME=EASTING, {attrs}\n"
+           f"DEFN 3 ST=RECD,RT=; NORTHING: E18.10: NULL=-9.9999999999e+32, NAME=NORTHING, {attrs}\n"
+           "DEFN 4 ST=RECD,RT=; mag: E18.10: NULL=-9.9999999999e+32, NAME=mag\nDEFN 5 ST=RECD,RT=; END DEFN\n")
+    recs = [f"{1000 + k // 50:8d}{355950.0 + 10 * (k % 50):18.10E}{6480000.0 + 200 * (k // 50):18.10E}"
+            f"{-40.0 + k % 7:18.10E}" for k in range(3000)]
+    dat = write_set(tmp_path / "src", "ga", dfn, "\n".join(recs) + "\n")
+    monkeypatch.setattr(idlg, "CHECK_BYTES", 20_000)
+    d = idlg.ImportDialog(None, str(dat))
+    d.kind.setCurrentIndex(d.kind.findData("anomaly"))
+    assert d._check()
+    text = d.report.toPlainText()
+    assert "Only the first" in text and "the import reads and checks all of it" in text
+    assert d.crs.currentText() == "EPSG:7855" and "from the file's field attributes" in text
+    spec = d.spec()
+    d.close()
+
+    class Filled:  # the dialog, as the user left it
+        def __init__(self, *args):
+            pass
+
+        def exec(self):
+            return QDialog.Accepted
+
+        def spec(self):
+            return spec
+
+    monkeypatch.setattr(mw, "ImportDialog", Filled)
+    p = Project.create(tmp_path / "p", "large")
+    w = mw.MainWindow()
+    w.set_project(p)
+    w.import_table(str(dat))
+    assert w._busy and "Copy the raw file" in w.busy_label.text()  # the window is not blocked meanwhile
+    end = time.time() + 30
+    while time.time() < end and not (p._data["datasets"] and not w._busy):
+        pump(app, 0.05)
+    (did,) = list(p._data["datasets"])
+    assert p.get(did).n_records == 3000  # every record, not the checked head
+    assert all(p.verify_raw_files().values())
+    w.close()
+
+
+def test_import_dialog_chooses_the_columns_to_import(app, tmp_path):
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtWidgets import QListWidget
+    from test_aseg_gdf import STANDARD_DFN, standard_dat, write_set
+
+    from magsurvey.gui.dialogs.import_dialog import ImportDialog
+    from magsurvey.io.tabular import read_table
+
+    dat = write_set(tmp_path, "survey", STANDARD_DFN, standard_dat())
+    d = ImportDialog(None, str(dat))
+    assert d.cols_btn.text() == "Columns to import: all 10" and d.spec().columns is None
+    roles = {cb.currentData() for cb in d.role_combos.values() if cb.currentData()}
+    assert {"EASTING", "NORTHING", "MAG"} <= roles
+
+    def keep_tag_only():
+        dlg = d._columns_dialog
+        lst = dlg.findChild(QListWidget)
+        for i in range(lst.count()):
+            it = lst.item(i)
+            col = it.data(Qt.UserRole)
+            if col in roles:  # columns with a role cannot be unticked
+                assert it.checkState() == Qt.Checked and not it.flags() & Qt.ItemIsEnabled
+            else:
+                it.setCheckState(Qt.Checked if col == "TAG" else Qt.Unchecked)
+        dlg.accept()
+
+    QTimer.singleShot(0, keep_tag_only)
+    d._choose_columns()
+    spec = d.spec()
+    assert set(spec.columns) == roles | {"TAG"}
+    assert d.cols_btn.text() == f"Columns to import: {len(roles) + 1} of 10"
+    d.kind.setCurrentIndex(d.kind.findData("total_field"))
+    assert d._check()
+    ds, _ = read_table(d.spec())
+    assert set(ds.data.columns) - {"_source_line"} == roles | {"TAG"}
+    d.close()

@@ -55,6 +55,10 @@ def microlevel(
 
     noise, diag = apply_filter(values, dx, dy, resp, restore="none", **fft_kw)
     if amplitude_limit is not None:
+        fin = np.isfinite(noise)
+        # Many nodes at the limit means the filter passes much that is larger than
+        # the limit, which is usually geology rather than level error.
+        diag["clipped_fraction"] = float(np.mean(np.abs(noise[fin]) > amplitude_limit)) if fin.any() else 0.0
         noise = np.clip(noise, -amplitude_limit, amplitude_limit)
     corrected = np.asarray(values, float) - noise
     diag.update(across_cutoff_wavelength=across_wl, along_cutoff_wavelength=along_wl,

@@ -323,6 +323,18 @@ The original phase plan was reorganised for two technical reasons:
 | 4 (rest) | Windows installer, user testing with students, performance tuning for > 10⁶-node grids, documentation website | Planned (docs/ROADMAP.md) |
 | 3+ | Base re-occupation drift; IAGA-2002 import; lag correction; tilt-depth; 2.5D modelling; equivalent sources (Harmonica); kriging (optional); 3-D surface view | Planned |
 
+**Since then** (the 0.2 work; details in the [changelog](../CHANGELOG.md) and
+[VALIDATION.md](VALIDATION.md)):
+
+- From row 3+, base re-occupation drift, IAGA-2002 import and lag correction are done.
+  ASEG-GDF2 import was added.
+- Phase 3: tie-line levelling and microlevelling have been run on two real surveys,
+  USGS Santa Fe East and Geoscience Australia's Yathong, and compared with the
+  contractors'. A robust network levelling was added.
+- Phase 4 (rest), performance: ASEG-GDF2 files of tens of millions of records are read
+  in chunks, and gridding has been timed on 21.8 million points. The installer, user
+  testing with students and the website are still planned.
+
 *3-D surface visualisation was requested but postponed:* matplotlib 3-D surfaces are
 slow and add little interpretive value over shaded relief, which is implemented; a
 proper 3-D viewer (e.g. PyVista) is a candidate optional module.

@@ -5,11 +5,46 @@ validation test before it is marked done.
 
 ## 0.2 — field-data readiness
 
-- Test with real public survey deliverables (national survey XYZ/grids) and record
-  format quirks; promote GXF from experimental once validated.
-- Base-station **loop/re-occupation drift correction** for single-magnetometer ground surveys.
-- **IAGA-2002** observatory data import (INTERMAGNET) for diurnal correction without a local base.
-- Lag (parallax) correction for airborne and marine data.
+Done (see the changelog and `docs/VALIDATION.md`):
+
+- ~~Real public survey deliverables~~: the USGS Santa Fe East raw line data processed
+  end to end and compared with the published grid; the ten ASEG-GDF2 example file
+  sets read.
+- ~~Base-station loop/re-occupation drift correction~~ for single-magnetometer ground
+  surveys.
+- ~~IAGA-2002 observatory data import~~ for diurnal correction without a local base.
+- ~~Lag (parallax) correction~~ for airborne and marine data.
+- ~~ASEG-GDF2 import~~ (Australian line data).
+- ~~A check of the declared CRS against the file's own longitude/latitude~~, after
+  two of the ASEG's example sets turned out to name the wrong CRS; it also reports
+  datum offsets of a metre or two, and the datum that explains them.
+- ~~Geoscience Australia line data in ASEG-GDF2~~: the Yathong survey (24 million
+  records, 7.7 GB) imported, levelled, gridded and microlevelled, each stage compared
+  with the contractor's; two AWAGS line sets read.
+- ~~Chunked import of large ASEG-GDF2 files~~ (and a column choice).
+
+Still open:
+
+- More real deliverables from other producers (state surveys, marine data) and
+  their format quirks.
+- Large delimited text files (CSV/XYZ) are still read whole into memory; only
+  ASEG-GDF2 files are read in chunks.
+- Gridding large surveys: minimum curvature on 1.4 million nodes from 24 million
+  points takes about 3 minutes, and a 50 m grid of a survey that size exceeds the
+  4 million node limit. A multigrid solver would lift both.
+- Memory for large surveys: every operation copies the whole table to add its
+  columns, so a step on 24 million records needs two to three times the table's
+  size. Sharing unchanged columns between a dataset and its parent (safe with
+  pandas' copy-on-write) would cut that.
+- A choice of main-field model generation (e.g. IGRF-13), to reproduce processing
+  done before IGRF-14; the Yathong comparison had to load the IGRF-13 table by hand.
+- GXF stays experimental: one real file (the USGS `sfemag.gxf`) is read correctly,
+  after a fix for its blank nodes. Files from other software are needed before it is
+  promoted.
+- Lag estimation from data (cross-correlating opposite-direction lines); the lag is
+  given by the user for now.
+- Levelling with a level error that changes along a tie (piecewise or trend per tie);
+  `network_robust` limits its damage but does not model it.
 - Grid colour/stretch presets per field kind; contour labels; profile export.
 - A user-testing session with geophysics students on the redesigned interface
   (workflow rail, next-step guidance, Learn notes), and usability fixes.
@@ -37,7 +72,7 @@ validation test before it is marked done.
 - Windows installer (PyInstaller/Briefcase), with Qt shipped as separate shared
   libraries for LGPL compliance.
 - Documentation website; tutorials as notebooks.
-- Performance: chunked import for > 10⁷ records; multigrid minimum curvature.
+- Performance: chunked import of large delimited text files (ASEG-GDF2 is done); multigrid minimum curvature.
 
 ## Explicitly postponed (with reasons)
 

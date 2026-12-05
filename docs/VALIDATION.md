@@ -3,8 +3,9 @@
 **Scope.** This report covers what has been verified, against what, with which
 tolerance, and why that tolerance is appropriate. All numbers below were
 *measured* with the test suite and equivalent development scripts
-(magsurvey 0.1.0, Python 3.14, NumPy 2.5, SciPy 1.18, Windows 11). Run `pytest`
-to reproduce them; any failure is a regression.
+(magsurvey 0.1.0 with the unreleased changes listed in the changelog, Python 3.14,
+NumPy 2.5, SciPy 1.18, Windows 11). Run `pytest` to reproduce them; any failure is a
+regression.
 
 **What "verified" means here.** A feature counts as verified only when its output
 has been compared quantitatively with something independent: an analytical
@@ -12,9 +13,11 @@ solution, an exact identity, an independently written implementation (Harmonica,
 ppigrf), or a synthetic dataset whose truth is known. Running without error is
 not verification.
 
-**Test suite status:** 171 tests, all passing
-(`pytest -q`, ≈ 65 s). Oracle tests run when Harmonica and ppigrf are installed;
-they were run.
+**Test suite status:** 280 tests, all passing
+(`pytest -q`, 80–100 s). Oracle tests run when Harmonica and ppigrf are installed;
+they were run. The real-data results below come from scripts run on the downloaded
+files, which are not part of the test suite. The tests that came from them use
+synthetic data built to reproduce what was found.
 
 ## How errors are measured
 
@@ -91,7 +94,10 @@ Exact checks:
 - planes reproduced (linear, cubic, minimum curvature with T = 0) to 3e-5;
 - IDW and nearest exact at nodes;
 - tension flattens slopes away from data;
-- coarse-to-fine solver agrees with the direct solver within 1 % of the field's std.
+- coarse-to-fine solver agrees with the direct solver within 1 % of the field's std;
+- gridding traverse lines only, with tie lines carrying a +100 nT error, gives
+  exactly the grid of the traverse lines alone; with the ties included, the grids
+  differ by more than 20 nT.
 
 ## QC
 
@@ -102,6 +108,10 @@ Exact checks:
 | Steep 400 nT step + 3 spikes | median-of-3 flags exactly the 3 spikes |
 | Fourth-difference σ (white noise σ = 0.5 nT, 5000 samples) | within 5 % |
 | Malformed records, sentinels, duplicates, time reversals, speed | exact counts |
+| Rounding step of the values (0.01, 1, none) | exact |
+| Smooth field rounded to 0.01 nT | noise estimate ≤ 1.4826·2q/√70 = 0.0035 nT on every line, and the note says it measures the rounding; with 0.05 nT of real noise added, the note is not given |
+| Records at longitude = latitude = 0 | flagged; IGRF removal warns |
+| x/y against longitude/latitude (synthetic points) | agreement, a wrong zone, a wrong zone and datum, a wrong hemisphere and a 55 m datum offset each get the right verdict; for a wrong zone, the right CRS is named |
 
 ## Corrections
 
@@ -114,6 +124,13 @@ Exact checks:
 | Airborne example, network least squares | misfit 3.69 → 0.20 nT RMS |
 | Microlevelling: line-spacing-scale striping | reduced > 70 % |
 | Microlevelling: alteration of clean geology (compact anomaly ~4 line spacings) | **6.3 % of peak** with defaults (documented limitation); ≤ amplitude limit when set |
+| Diurnal from base values in a column | exact (1e-9 nT); a record without a base value is left uncorrected and flagged |
+| Drift from base loops: piecewise-linear drift 0 → +10 → +6 nT at 0, 1, 2 h | removed to 1e-9 nT; readings outside the loops flagged, not corrected |
+| Lag: two lines flown in opposite directions, 40 m/s, 4 Hz, lag 1.25 s (peaks at 5050 and 4950 m) | both peaks at 5000 m; the lag given as 1.25 s, 5 records or 50 m gives the same positions |
+| Observatory (IAGA-2002) as base station | synthetic variation removed to 1e-6 nT; the reported distance equals an independently integrated WGS 84 meridian arc to 1 mm |
+| Crossovers where the value is missing | interpolated across gaps of up to 5 sample spacings; skipped and counted beyond |
+| One of four ties with a +100 nT error | `ties_fixed_constant` levels every line exactly; `ties_fixed_linear` leaves −40, +70, −20 and −10 nT at the ties (worked by hand), median 30 nT, and warns, naming the worst tie; the network fits every crossover |
+| A tie 60 nT out over its last two crossovers | least squares shifts those two lines by > 5 nT; `network_robust` levels every line within 0.05 nT, giving the two crossovers weights < 0.05 |
 
 ## Interpretation aids
 
@@ -128,6 +145,267 @@ Exact checks:
 - Recipes replay **bit-identically** (content hashes): 4-step airborne chain,
   11-step ground chain, and the CLI replay.
 - Raw files are byte-identical after processing (SHA-256 verified).
+
+## Real data: USGS Santa Fe East, raw line data processed end to end
+
+Source: Bankey, V., Grauch, V. J. S., Drenth, B. J., & Geophex, Ltd. (2006), USGS
+Open-File Report 2006-1170, <https://pubs.usgs.gov/of/2006/1170/> (public domain;
+not redistributed).
+
+The survey is a helicopter survey flown in December 2005 east of Santa Fe, New
+Mexico:
+
+- 268 east–west lines, 200 m apart, and six north–south tie lines;
+- the raw line data `sfelinedata.xyz`, with the contractor's channels at each stage
+  (`airmag` raw, `bmagf` base, `magd` diurnally corrected, `igrf`, `magdh` and
+  `resmag_int` levelled, `miclev` microlevelled);
+- the final grid `sfemag.gxf`, 50 m.
+
+The scripts that produced these numbers are in
+[examples/usgs_santa_fe_east](../examples/usgs_santa_fe_east/). The run used a
+12-thread AMD CPU (AMD64 Family 23 Model 96), Python 3.14 and magsurvey 0.1.0 with
+this release's changes:
+
+- the 8 processing steps took 44–65 s;
+- the whole script, with the comparison runs, took 74–105 s.
+
+These are two runs on the same machine; every step was about 1.5 times slower in
+the first.
+
+| Step | Toolkit result | Compared with |
+|---|---|---|
+| Import | 553 943 records, 274 line tags, 0 malformed records; 17–26 s | — |
+| CRS | the import warns that x/y and longitude/latitude are 52 m apart: different datums | documented: x/y NAD27 / UTM 13N, longitude/latitude WGS 84. With the 3-parameter shift named in the grid file, they agree to 0.40 m median (0.79 m largest) |
+| QC | noise at the rounding level on 260 of 274 lines (≤ 0.0035 nT; values rounded to 0.01 nT); flags: 189 spikes, 94 327 missing field values, 107 missing positions, 2 records at (0, 0), 822 duplicate positions | — |
+| Diurnal (base column `bmagf`, datum 50 700 nT) | equal to the contractor's `magd` within 0.01 nT (the file's rounding) on all 459 616 records with the three values | `magd` |
+| IGRF-14 (2005-12-05, heights `galt`) | the contractor's channel equals ours + 169.10 nT; a plane fitted to the difference (slope 0.023 nT/km) leaves 0.018 nT std | `igrf`, labelled "IGRF 2000 value". IGRF-14 at epoch 2000.0 differs from it by 428.6 nT (std 0.82 nT), so it is not the model at 2000.0 either. The constant is unexplained |
+| Contractor's residual | `resmag_int` = `magdh` − `igrf` within 0.01 nT on all 459 526 positioned records | — |
+| Levelling (`network_robust`) | RMS misfit 113.47 → 8.71 nT; median \|misfit\| 9.59 → 3.00 nT; 1 343 crossovers; 341 down-weighted | contractor's levelled channel: 9.73 nT RMS, 3.76 nT median. Relative tie levels agree with the contractor's tie corrections within 8.2 nT |
+| Levelled vs contractor | per-line median difference: std 3.20 nT about the constant | `resmag_int` |
+| Gridding (minimum curvature, 50 m, blanking 300 m, traverse lines only) | 408 627 points, 185 110 nodes, data misfit 0.27 nT RMS, 5.7 % blanked; 9–12 s | — |
+| Microlevelling (2 nT limit) | removed 1.49 nT RMS; 40 % of nodes clipped; correlation with what the USGS removed 0.42 | `resmag_int − miclev` |
+| **Final grid** | equals the USGS grid + 82.0 nT: std 3.29 nT, correlation 0.9996, 165 763 common nodes | `sfemag.gxf` |
+| Our grid of the USGS's own `miclev` channel | median −0.01 nT, std 1.41 nT, correlation 0.99993 | `sfemag.gxf` |
+| Recipe | 8 steps; raw files verified unchanged (SHA-256) | — |
+
+What the numbers mean:
+
+- **The constant of 82.0 nT** has two parts. The main field accounts for 169.1 nT.
+  The levelling datum accounts for −87.3 nT: the network keeps the mean tie
+  correction at zero, which moved the lines by −87.3 nT (median).
+- **The 3.29 nT scatter** is mostly levelling: the per-line differences from the
+  contractor's levelled channel have a std of 3.20 nT.
+- **Gridding** alone accounts for 1.41 nT. That is the std when the toolkit grids
+  the USGS's own final channel. Its differences above 5 nT (2 041 nodes) sit on steep
+  gradients: their median horizontal gradient is 503 nT/km, against 87 nT/km
+  overall.
+- **Levelling methods:**
+
+  | Method | RMS misfit (nT) | Median \|misfit\| (nT) | Final grid vs USGS (std) |
+  |---|---|---|---|
+  | `ties_fixed_constant` | 112.29 | 10.45, with a warning | — |
+  | `ties_fixed_linear` | 85.71 | 76.18, with a warning | — |
+  | `network_least_squares` | 8.16 | 3.77 | 4.49 nT |
+  | `network_robust` | 8.71 | 3.00 | 3.29 nT |
+
+  Tie 2712's level error changes along the tie, and the robust weights limit its
+  pull on the northern lines (`docs/theory/02_corrections.md`, section 2.5).
+- **Tie lines in the grid:** the USGS grid leaves them out. Gridding them as well
+  raised the final std from 3.29 to 4.13 nT, with a streak along tie 2712.
+- **Microlevelling** on the same input as the USGS (`resmag_int`) correlates 0.55
+  with what the USGS removed; across-line high-pass only gives 0.46. The USGS
+  procedure is not described fully enough to reproduce.
+
+![Santa Fe East: the toolkit's final grid, the USGS grid and their difference](images/sfe_validation.png)
+
+## Real data: ASEG-GDF2 example file sets
+
+Source: the ASEG's example files,
+<https://www.aseg.org.au/public/200/files/Example_Files_ASEG_GDF2.zip>, published
+with the ASEG-GDF2 standard (Pratt, 2003). They are not redistributed.
+
+| File set | Records read as | Records | Notes |
+|---|---|---|---|
+| AeroMag MuppetTown 2009 | fixed width | 1 050 | 1 malformed: line 1051 is a 4-character fragment, excluded and reported. `ST=RECORD`. x/y agree with lon/lat in EPSG:28355 (0.48 m) |
+| Gravity LooneyTunesValley 1930 | space-delimited (the `.dfn` widths misread 3 814 values) | 50 | NULLs in 5 columns; x/y agree with lon/lat in EPSG:32754 (< 0.01 m) |
+| Gravity NeverNeverLand 1904 | space-delimited | 265 | PROJ names "GDA94 / UTM zone 54S", which is not an EPSG name: no CRS suggested |
+| Gravity Springfield 1989 | tab-delimited | 56 | — |
+| GroundMag Bedrock 6000BC | tab-delimited | 304 | fields under `RT=DATA` and `RT=`; NULLs counted |
+| GroundMag HillValley 1985 | tab-delimited | 2 055 | as above |
+| Mag Gondwana 200Ma | fixed width | 254 | records longer than the `.dfn` width. **PROJ names the wrong CRS:** 579 km off. AGD66 / AMG zone 54, which the description file gives, agrees to 0.42 m (so does AGD84, on the same ellipsoid) |
+| Mag HillValley 1985 | fixed width | 1 047 | DEFN numbers repeated |
+| Rad256 SeasameSt 2008 | fixed width | 84 | 256-channel spectrum array skipped, width kept |
+| Rad BowsersCastle 2012 | fixed width | 94 | **PROJ names the wrong zone:** 583 km off; GDA94 / MGA zone 56 agrees to 0.05 m, as the column names say |
+
+### The chunked reader against the text reader
+
+Large files are read in chunks, with numbers converted as they are read
+(`read_dat_file`, see [theory note 1](theory/01_import_and_qc.md)). It was compared
+with the text reader followed by the importer's numeric conversion on every real
+file set available: the ten ASEG examples above and Geoscience Australia's AWAGS
+2010 line sets P431 and P432. The comparison covered every value (NaN for NaN), the
+`.dat` line number of every record, the missing, NULL and non-numeric counts, the
+malformed records and the notes.
+
+| File sets | Chunk sizes | Result |
+|---|---|---|
+| 10 ASEG examples (fixed width, space- and tab-delimited, `DATA` prefixes, text fields) | 50 KB and 32 MB | identical |
+| AWAGS P431 (531 702 records) and P432 (820 097 records) | 1.37 MB and 32 MB | identical; 1.3 s and 2.1 s against 8.0 s and 11.9 s for the text reader alone |
+
+The tests repeat this on synthetic files with what the real ones lack: CR LF line
+ends, a byte-order mark, no final newline, old Macintosh line ends, `*`, blanks,
+`NaN` and text in numeric fields, Latin-1 text, and chunks of 1, 7 and 64 bytes,
+which cut records across chunk boundaries.
+
+## Real data: Geoscience Australia Yathong survey (24 million records)
+
+Source: Geoscience Australia (2023), *Yathong Magnetic Gradient and Radiometric
+Survey, NSW, 2023, (P5023), Magnetic Line Data - Reduced*, eCat 149221,
+<http://pid.geoscience.gov.au/dataset/ga/149221>. The survey was flown by MAGSPEC
+Airborne Surveys for the Geological Survey of New South Wales, from 22 May to 14
+September 2023:
+
+- 753 east–west traverse lines 200 m apart and 49 north–south tie lines 2 km apart;
+- 80 m terrain clearance, sampled at 20 Hz (2.7 m);
+- one ASEG-GDF2 file of 24 029 501 records (7.7 GB).
+
+The data are not redistributed. The scripts are in
+[examples/ga_yathong](../examples/ga_yathong); every number below is in their
+`results.json`.
+
+The file has no raw total field. Its channels are the anomaly after the
+contractor's diurnal and main-field corrections, the same after tie-line levelling,
+and after microlevelling. The toolkit levels and microlevels the first, and each
+result is compared with the contractor's.
+
+| Check | Result |
+|---|---|
+| Import | 24 029 501 records, as the `.des` states; 0 malformed; no value missing in the 12 columns imported; 1 duplicated position |
+| CRS from the file | No PROJ record. The field attributes give EPSG:7855 (GDA2020 / MGA zone 55) for the x/y; suggested, not applied. The latitude and longitude fields are each described two ways, `epsgcode=4283` (GDA94) and `IntrepidDatumString=GDA2020`, and the import reports this |
+| x/y against longitude/latitude | In EPSG:7855 they are 1.58 m apart on every record (0.58 m west, 1.47 m south). Taken as GDA94 and transformed to GDA2020, they match to 0.005 m: the longitude/latitude are GDA94 |
+| Line types | `line_type` 4 marks the 49 north–south lines and 2 the 753 east–west ones; the code and the line directions agree on all 802 lines |
+| QC | 19 859 records flagged as possible spikes (0.08 %). The values are rounded to 0.001 nT, and the noise estimate (median 0.0007 nT) is no more than that rounding: these are processed channels |
+
+**The main field.** The `igrf` channel against IGRF-14 and IGRF-13 (the IAGA table,
+<https://www.ngdc.noaa.gov/IAGA/vmod/coeffs/igrf13coeffs.txt>), evaluated with the
+toolkit's synthesis code at every 200th record (120 148 points) with the GNSS
+heights:
+
+| Model | Evaluated at | Model − contractor | Left after a plane |
+|---|---|---|---|
+| IGRF-14 | each record's date | −43.06 nT (std 0.80) | 0.68 nT |
+| IGRF-14 | 2023.0 | −39.29 nT (std 0.44) | 0.009 nT |
+| IGRF-14 | 2023.5 | −42.73 nT (std 0.38) | 0.008 nT |
+| IGRF-13 | each record's date | −3.65 nT (std 0.45) | 0.44 nT |
+| IGRF-13 | 2023.0 | −6.03 nT (std 0.21) | 0.005 nT |
+| IGRF-13 | 2023.5 | −3.86 nT (std 0.10) | 0.005 nT |
+
+The contractor's channel is a main-field model evaluated at **one date** for the
+whole survey, and its level is that of **IGRF-13**. IGRF-13 and IGRF-14 agree to
+0.4 nT in 2020 at the survey centre. But IGRF-13 forecast the field there to rise
+by 4.35 nT a year, while IGRF-14, fitted to the field later observed, has it falling
+by 6.87 nT a year. The remaining 3.9 nT depends on the date and height reference,
+which the file does not state.
+
+**Levelling** (`network_robust`, tie lines from `line_type` = 4), against the
+contractor's tie-levelled channel:
+
+| | Crossover misfit, RMS | Median absolute |
+|---|---|---|
+| Before levelling (29 957 crossovers) | 3.41 nT | 2.68 nT |
+| The toolkit, `network_robust` | 0.56 nT | 0.32 nT |
+| The toolkit, `ties_fixed_constant` | 1.09 nT | 0.73 nT |
+| The contractor's tie-levelled channel | 0.48 nT | 0.22 nT |
+| The contractor's microlevelled channel | 0.23 nT | 0.07 nT |
+
+- **Line by line** (median of toolkit − contractor per line, after removing the
+  survey-wide median), the std is 0.03 nT. No traverse line differs by more than
+  0.09 nT, and no tie by more than 0.20 nT. The per-line corrections correlate at
+  0.9999.
+- **The ties.** The contractor adjusted the tie lines as well (relative tie
+  corrections from −2.1 to +2.4 nT, std 1.01 nT). The toolkit's network adjustment
+  gives nearly the same ties (std 1.00 nT, correlation 0.997). This is why holding
+  the ties fixed does worse here.
+- **What a constant per line misses.** 94 % of the contractor's line corrections
+  are a single constant (they vary by under 0.01 nT along the line). The other 6 %
+  vary along the line by up to 5 nT. The toolkit's methods do not model that, which
+  is why the contractor's misfit is a little lower.
+
+**Grids.** The contractor's channels were gridded by the toolkit with the same
+settings as its own result: minimum curvature, 100 m cells, blanking 400 m, traverse
+lines only, 1 381 500 nodes. The grid difference therefore shows the processing,
+not the gridding.
+
+| Comparison (1 203 946 common nodes) | Mean | Std about it | Correlation |
+|---|---|---|---|
+| Toolkit levelled − contractor tie-levelled | −1.21 nT | 0.026 nT | 0.9999995 |
+| Toolkit final − contractor microlevelled | −1.21 nT | 0.43 nT | 0.99988 |
+| Contractor microlevelled − contractor tie-levelled | 0.005 nT | 0.44 nT | 0.99987 |
+
+The levelled grids agree to 0.026 nT. The final grids differ by about as much as
+the contractor's microlevelling changed its own grid: the difference between them is
+the difference between the two microlevellings.
+
+**Microlevelling** (azimuth 90°, line spacing 200 m, factor 4, amplitude limit
+2 nT) cannot be checked exactly: the file does not say how the contractor's was
+done. At the 21.8 million traverse-line records the toolkit removed 0.32 nT RMS,
+the contractor 0.43 nT, and the two correlate at 0.43; 0.4 % of the nodes were
+clipped at 2 nT. Other settings, compared at every 20th traverse-line record
+(1 092 031 records; the contractor removed 0.43 nT RMS there):
+
+| Across-line cut-off | Amplitude limit | Correlation | RMS removed | Largest removed | RMS of the difference |
+|---|---|---|---|---|---|
+| 2 × line spacing | none | 0.35 | 0.13 nT | 3.5 nT | 0.40 nT |
+| 2 × line spacing | 2 nT | 0.35 | 0.13 nT | 2.0 nT | 0.40 nT |
+| 3 × line spacing | none | 0.38 | 0.27 nT | 7.9 nT | 0.41 nT |
+| 3 × line spacing | 2 nT | 0.40 | 0.25 nT | 2.0 nT | 0.40 nT |
+| 4 × line spacing | none | 0.39 | 0.36 nT | 11.5 nT | 0.44 nT |
+| **4 × line spacing** | **2 nT** | **0.43** | **0.32 nT** | **2.0 nT** | **0.41 nT** |
+| 6 × line spacing | none | 0.37 | 0.48 nT | 19.6 nT | 0.51 nT |
+| 6 × line spacing | 2 nT | 0.44 | 0.39 nT | 2.0 nT | 0.44 nT |
+
+No setting reproduces the contractor's values: the difference is as large as what
+was removed. As at Santa Fe East (correlations 0.46–0.55), a microlevelling cannot
+be reproduced without its exact description. Without an amplitude limit the filter
+removes up to 8–20 nT at a few points on the strongest anomalies; the limit is
+needed.
+
+![Yathong: the toolkit's final grid, the contractor's final channel gridded the same way, and their difference](images/yathong_validation.png)
+
+**Time and memory** (AMD Ryzen 5 PRO 4650U, 6 cores, 23 GB; Windows 11). Reading all
+21 columns of the file takes 53 s and at most 4.8 GB, for a 4.2 GB table; the whole
+import with its checks takes 77 s and 5.6 GB. The text reader it replaced needed about
+15 times the file's size in memory and could not read the file. The pipeline (12
+columns) takes 16 minutes, with the most memory in use during each step sampled every
+0.2 s:
+
+| Step | Time | Memory in use, at most |
+|---|---|---|
+| Import (copying and hashing the 7.7 GB raw file, reading, checks, storing) | 163 s | 3.6 GB |
+| QC | 55 s | 4.6 GB |
+| Levelling (`network_robust`) | 119 s | 8.0 GB |
+| Gridding, 21.8 million points to 1.38 million nodes | 117 s | 9.6 GB |
+| Microlevelling | 3 s | 2.8 GB |
+| Sampling a grid at 24 million points | 43 s | 9.2 GB |
+
+Before two fixes found on this run (grid sampling in blocks; reading a dataset back
+from the project without a second copy in memory), the sampling step needed 13.5 GB.
+Each operation still copies the whole table to add its columns, so a step on 24
+million records needs two to three times the table's size.
+
+## Real data: USGS Boulder observatory (IAGA-2002)
+
+Source: the USGS geomagnetism web service, one-minute data for BOU,
+2024-03-01 00:00–05:59 UTC:
+`https://geomag.usgs.gov/ws/data/?id=BOU&starttime=2024-03-01T00:00:00Z&endtime=2024-03-01T05:59:00Z&elements=X,Y,Z,F&type=<type>&sampling_period=60&format=iaga2002`.
+
+| Data type | Result |
+|---|---|
+| variation | 360 records; scalar F, median 51 350.01 nT |
+| adjusted | 360 records; scalar F, median 51 328.01 nT, range 10.87 nT. Variation F − adjusted F = 22.000 nT at every minute (std 0.0000) |
+| quasi-definitive | the F column is all 99999, so F is computed from the vector: median 51 327.72 nT; vector F − adjusted F = −0.27 nT (std 0.08) |
+| definitive (2022-03-01, 2024-03-01) | every value 99999: refused, with the reason given |
+| variation with F from the vector | accepted with a warning; the field kind is left unknown, because variation vectors have no baselines |
 
 ## Real data: sheets 266–267 residual magnetic intensity (Nigeria)
 
@@ -161,13 +439,39 @@ doi:10.17632/vyjc972kzb.2 (CC BY 4.0; not redistributed): an extract of EMAG2v3,
 
 ## Not yet validated / known gaps
 
-- **Few real files tested.** Only one real public grid-as-XYZ file so far (above);
-  no raw line data from commercial deliveries yet. GXF import (via GDAL) is marked
-  experimental for this reason.
+- **Few real files tested.** Real files tested so far:
+  - two airborne line-data sets from two contractors: USGS Santa Fe East (raw,
+    553 943 records) and Geoscience Australia's Yathong (reduced channels, 24
+    million records);
+  - the ten ASEG-GDF2 example sets and two Geoscience Australia AWAGS line sets;
+  - one observatory's IAGA-2002 files;
+  - two grid-as-XYZ files.
+
+  State-survey and marine data have not been tried. Yathong has no raw total
+  field, so its diurnal and main-field corrections could be checked only against
+  the contractor's channels, not redone. GXF import (via GDAL) stays experimental:
+  one real file (`sfemag.gxf`) is read correctly after a fix for its blank nodes.
+- **Large delimited text files** (CSV/XYZ) are still read whole into memory; only
+  ASEG-GDF2 files are read in chunks.
+- **Microlevelling** could not be checked exactly against either contractor. The
+  USGS description lacks the details needed to reproduce it, and the Yathong file
+  does not describe it at all. The toolkit's filter removes similar amounts, but
+  correlates only 0.35–0.55 with what they removed.
+- **Levelling** does not model a level error that changes along a tie or a line;
+  `network_robust` only limits its effect. 6 % of the Yathong contractor's line
+  corrections change along the line (by up to 5 nT).
+- **Lag** is not estimated from the data; the tests use synthetic lines only.
+- **The x/y–longitude/latitude check** finds a wrong zone only among EPSG systems
+  named by zone (UTM, MGA, AMG and similar). It names the datum that explains a
+  steady offset only if PROJ has a transformation between the two; datums PROJ
+  treats as identical (WGS 84 and the GDA datums, to about 3 m) cannot be told
+  apart. The data give only the shift between the two pairs, not which pair is
+  right.
 - Euler deconvolution has been validated on isolated synthetic sources only, not on
   interfering sources or real data.
-- Minimum-curvature performance on grids above ~1 million nodes has not been
-  benchmarked systematically.
+- Minimum-curvature gridding has been timed on one large case only: 21.8 million
+  points to 1.38 million nodes (Yathong, 100 m) in about 2.5 minutes. A 50 m grid
+  of that survey (about 5.5 million nodes) is refused by the 4 million node limit.
 - GUI testing is automated and headless: the tests drive the real widgets (import
   dialog checklist, suggestions, operation forms, comparison view, command palette,
   both themes). Layouts were also checked visually on offscreen renders at 1280 × 720

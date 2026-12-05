@@ -1,4 +1,4 @@
-"""Detect the layout of delimited text survey files (CSV, TXT, XYZ).
+"""Detect the layout of survey files (CSV, TXT, XYZ; ASEG-GDF2 via its .dfn).
 
 The sniffer *suggests*; it never decides silently. Its results populate the
 import dialog where the user confirms or overrides them, and every choice is
@@ -77,9 +77,14 @@ def _parts(name: str) -> tuple[str, list[str], list[str]]:
 
 
 def _numeric_sample(sample: pd.DataFrame | None, col: str) -> np.ndarray | None:
+    """Numeric values of a mostly numeric column (blank cells are missing values, not text)."""
     if sample is None or col not in sample.columns or len(sample) == 0:
         return None
-    v = pd.to_numeric(sample[col].astype("string").str.strip(), errors="coerce").to_numpy(float)
+    s = sample[col].astype("string").str.strip()
+    s = s[s.notna() & (s != "")]
+    if len(s) == 0:
+        return None
+    v = pd.to_numeric(s, errors="coerce").to_numpy(float)
     return v if np.isfinite(v).mean() > 0.8 else None
 
 
@@ -233,6 +238,23 @@ class SniffResult:
     suggested_roles: dict[str, str]
     preview: pd.DataFrame
     notes: list[str] = field(default_factory=list)
+    #: The notes about the header row and column names (a subset of ``notes``).
+    header_notes: list[str] = field(default_factory=list)
+    #: The suggested roles and other role advice (a subset of ``notes``).
+    role_notes: list[str] = field(default_factory=list)
+    #: "delimited" or "aseg_gdf2" (a .dat described by a .dfn).
+    format: str = "delimited"
+    #: EPSG code suggested by an ASEG-GDF2 PROJ record (exact name match only) or, without one,
+    #: by the coordinate attributes of the .dfn fields. Never applied silently.
+    crs_hint: str | None = None
+    #: The sentence explaining ``crs_hint`` (or why there is none).
+    crs_note: str | None = None
+    #: Where ``crs_hint`` came from: "PROJ record" or "field attributes".
+    crs_hint_source: str | None = None
+    #: Places where the file set contradicts itself about its coordinates.
+    crs_conflicts: list[str] = field(default_factory=list)
+    #: Per-column units, NULL values and long names from a .dfn.
+    column_info: dict[str, dict] = field(default_factory=dict)
 
     @property
     def delimiter_name(self) -> str:
@@ -260,6 +282,8 @@ def sniff_text(text: str, path: str = "<text>", encoding: str = "utf-8", max_lin
                delimiter: str | None = None) -> SniffResult:
     """Detect the layout of ``text``. ``delimiter`` forces a delimiter choice."""
     notes: list[str] = []
+    header_notes: list[str] = []
+    role_notes: list[str] = []
     all_lines = text.splitlines()
     comments: list[tuple[int, str]] = []
     data: list[tuple[int, str]] = []
@@ -297,7 +321,9 @@ def sniff_text(text: str, path: str = "<text>", encoding: str = "utf-8", max_lin
     header_line = None
     columns: list[str]
     first_data_idx = 0
-    if len(first_tokens) == ncols and n_num_first < n_num_second:
+    # A header row is mostly text. A data row with a few missing-value markers
+    # ('*', 'NA') also has fewer numbers than the next row, but it is mostly numbers.
+    if len(first_tokens) == ncols and n_num_first < n_num_second and n_num_first <= len(first_tokens) / 2:
         header_line = data[0][0]
         columns = [t.strip() for t in first_tokens]
         first_data_idx = 1
@@ -310,10 +336,10 @@ def sniff_text(text: str, path: str = "<text>", encoding: str = "utf-8", max_lin
             if len(toks) == ncols and not any(is_number(t) for t in toks):
                 header_line = comments[-1][0]
                 columns = toks
-                notes.append(f"Column names taken from comment line {header_line}.")
+                header_notes.append(f"Column names taken from comment line {header_line}.")
         if not columns:
             columns = [f"col{j + 1}" for j in range(ncols)]
-            notes.append("No header row detected; generic column names assigned.")
+            header_notes.append("No header row detected; generic column names assigned.")
     if len(set(columns)) != len(columns):
         seen: dict[str, int] = {}
         uniq = []
@@ -321,7 +347,7 @@ def sniff_text(text: str, path: str = "<text>", encoding: str = "utf-8", max_lin
             seen[c] = seen.get(c, 0) + 1
             uniq.append(c if seen[c] == 1 else f"{c}_{seen[c]}")
         columns = uniq
-        notes.append("Duplicate column names were made unique.")
+        header_notes.append("Duplicate column names were made unique.")
     rows = []
     for _, ln in data[first_data_idx: first_data_idx + 50]:
         toks = split_line(ln, delim)
@@ -330,15 +356,15 @@ def sniff_text(text: str, path: str = "<text>", encoding: str = "utf-8", max_lin
     preview = pd.DataFrame(rows, columns=columns)
     roles, reasons, alternatives = explain_roles(columns, preview)
     if roles:
-        notes.append("Suggested roles (please check): " + "; ".join(
+        role_notes.append("Suggested roles (please check): " + "; ".join(
             f"{r} = '{c}' ({reasons.get(r, '')})" for r, c in roles.items()) + ".")
     else:
-        notes.append("No column roles could be recognised; map them by hand.")
+        role_notes.append("No column roles could be recognised; map them by hand.")
     if alternatives:
-        notes.append("Other columns that may hold magnetic values: " + ", ".join(f"'{a}'" for a in alternatives)
-                     + ". Choose which one is the field.")
+        role_notes.append("Other columns that may hold magnetic values: " + ", ".join(f"'{a}'" for a in alternatives)
+                          + ". Choose which one is the field.")
     if "field" not in roles:
-        notes.append("No magnetic value column recognised: assign the 'field' role.")
+        role_notes.append("No magnetic value column recognised: assign the 'field' role.")
     if has_tags:
         notes.append("Geosoft-style 'Line'/'Tie' tags detected; they will become line identifiers.")
     if encoding != "utf-8":
@@ -346,11 +372,71 @@ def sniff_text(text: str, path: str = "<text>", encoding: str = "utf-8", max_lin
     return SniffResult(
         path=path, encoding=encoding, delimiter=delim, header_line=header_line, columns=columns,
         first_data_line=data[first_data_idx][0] if len(data) > first_data_idx else None,
-        has_line_tags=has_tags, suggested_roles=roles, preview=preview, notes=notes,
+        has_line_tags=has_tags, suggested_roles=roles, preview=preview,
+        notes=[*header_notes, *role_notes, *notes], header_notes=header_notes, role_notes=role_notes,
+    )
+
+
+def sniff_gdf(path: str | Path, max_lines: int = 400) -> SniffResult:
+    """Sniff an ASEG-GDF2 file set: columns come from the .dfn, not from guessing."""
+    from magsurvey.io import aseg_gdf
+
+    dat = aseg_gdf.data_file(path)
+    dfn = aseg_gdf.find_dfn(dat)
+    defn = aseg_gdf.parse_dfn(decode_bytes(Path(dfn).read_bytes())[0], str(dfn))
+    with open(dat, "rb") as fh:
+        head = fh.read(4_000_000)
+    if len(head) == 4_000_000:  # do not cut a character in half
+        head = head[: head.rfind(b"\n") + 1]
+    text, enc = decode_bytes(head)
+    read = aseg_gdf.read_dat_text(text, defn, max_records=max_lines)
+    preview = read.frame.drop(columns="_source_line").head(50).astype(object).where(
+        read.frame.drop(columns="_source_line").head(50).notna(), "")
+    roles, reasons, alternatives = explain_roles(read.columns, preview)
+    # The .dfn's long names (NAME=Easting ...) fill roles the field names did not reveal.
+    long_names = aseg_gdf.long_name_columns(read)
+    if long_names != read.columns:
+        uniq = [f"{n}#{i}" if long_names.count(n) > 1 else n for i, n in enumerate(long_names)]
+        r2, why2, _ = explain_roles(uniq, preview.set_axis(uniq, axis=1))
+        for role, lc in r2.items():
+            if role not in roles and lc in uniq:
+                col = read.columns[uniq.index(lc)]
+                if col not in roles.values():
+                    roles[role] = col
+                    reasons[role] = f"its .dfn NAME is '{long_names[uniq.index(lc)]}'"
+    for role, col in aseg_gdf.role_hints(defn).items():
+        if role not in roles and col in read.columns and col not in roles.values():
+            roles[role] = col
+            reasons[role] = f"'{col}' is a coordinate name reserved by the ASEG-GDF2 standard"
+    notes = [f"ASEG-GDF2 file set: field definitions from {Path(dfn).name} ({len(defn.fields)} fields), records "
+             f"from {Path(dat).name}.", *defn.notes, *read.notes, *read.warnings]
+    if roles:
+        notes.append("Suggested roles (please check): " + "; ".join(
+            f"{r} = '{c}' ({reasons.get(r, '')})" for r, c in roles.items()) + ".")
+    if alternatives:
+        notes.append("Other columns that may hold magnetic values: " + ", ".join(f"'{a}'" for a in alternatives)
+                     + ". Choose which one is the field.")
+    hint = aseg_gdf.crs_hint(dat, defn)
+    crs_note = hint["message"] if hint else ("No PROJ record in the file set: under the ASEG-GDF2 standard the "
+                                             "coordinate system is then unknown.")
+    notes.append(crs_note)
+    conflicts = list(hint.get("conflicts", [])) if hint else []
+    notes.extend(conflicts)
+    first = int(read.frame["_source_line"].iloc[0]) if len(read.frame) else None
+    return SniffResult(
+        path=str(dat), encoding=enc, delimiter=read.mode, header_line=None, columns=list(read.columns),
+        first_data_line=first, has_line_tags=False, suggested_roles=roles, preview=preview, notes=notes,
+        format="aseg_gdf2", crs_hint=hint["epsg"] if hint else None, crs_note=crs_note,
+        crs_hint_source=hint["source"] if hint else None, crs_conflicts=conflicts, column_info=read.column_info,
     )
 
 
 def sniff_file(path: str | Path, max_lines: int = 400, delimiter: str | None = None) -> SniffResult:
+    """Sniff a survey file. A ``.dat``/``.dfn`` pair is read as ASEG-GDF2 unless a delimiter is forced."""
+    from magsurvey.io import aseg_gdf
+
+    if delimiter is None and aseg_gdf.is_aseg_gdf(path):
+        return sniff_gdf(path, max_lines)
     raw = Path(path).read_bytes()
     text, enc = decode_bytes(raw)
     return sniff_text(text, str(path), enc, max_lines, delimiter)

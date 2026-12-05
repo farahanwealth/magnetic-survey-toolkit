@@ -47,6 +47,29 @@ become no-data. The default is 2 × the median nearest-neighbour distance, or 2 
 For line data, set it to about one line spacing. The blanked fraction is reported;
 in the GUI the gaps are visibly white.
 
+## Tie lines: grid them or leave them out?
+
+Tie lines exist to level the traverse lines. After levelling, each crossover still
+has a small misfit. A tie runs across every line, so in the grid its misfits line
+up along the tie. Where the tie has a level error of its own that levelling did not
+remove, they show as a streak.
+
+The option **Grid traverse lines only** (`exclude_tie_lines`) leaves the tie records
+out. It needs the line-type column mapped, and it reports how many records it left
+out.
+
+Real data. The USGS grid of the Santa Fe East survey (Bankey et al., 2006) was made
+without the ties: its microlevelled channel has no values on the tie records. The
+toolkit's final grid (levelled, gridded at 50 m, microlevelled) was compared with it
+at 165 763 common nodes:
+
+| Gridded records | Points | Grid's data misfit (RMS) | Std of the difference of the final grids |
+|---|---|---|---|
+| traverse lines and ties | 459 526 | 1.11 nT | 4.13 nT, with a streak along tie 2712 |
+| traverse lines only | 408 627 | 0.27 nT | 3.29 nT, no streak |
+
+The difference figure is in [`docs/VALIDATION.md`](../VALIDATION.md).
+
 ## Cell size
 
 Rule of thumb: **¼ to ⅕ of the line spacing** (e.g. Reeves, 2005).

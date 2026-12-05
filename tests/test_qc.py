@@ -28,6 +28,41 @@ def test_fourth_difference_noise_estimate():
     assert est["all"] == pytest.approx(0.5, rel=0.05)
 
 
+@pytest.mark.parametrize("values,step", [([51057.07, 51057.1, 1.0], 0.01), ([3.0, -12.0], 1.0),
+                                         ([0.1234567], None), ([np.nan], None)])
+def test_rounding_step(values, step):
+    assert checks.rounding_step(values) == step
+
+
+def test_noise_at_the_rounding_level_is_reported(tmp_path):
+    """A smooth field rounded to 0.01 nT, as in the USGS Santa Fe East file: the
+    estimate measures the rounding (0.0035 nT on every line of that survey), not
+    the magnetometer. With 0.05 nT of real noise it measures the noise."""
+    from magsurvey.core.dataset import ColumnRoles, DatasetMeta, FieldKind, SurveyDataset
+
+    n = 4000
+    smooth = 51000 + 80 * np.sin(np.arange(n) / 150.0)
+    floor = checks.rounding_noise_floor(0.01)
+    assert floor == pytest.approx(1.4826 * 0.02 / np.sqrt(70))
+    rng = np.random.default_rng(3)
+
+    def summary(v):
+        df = pd.DataFrame({"x": np.arange(n) * 5.0, "y": np.zeros(n), "line": np.repeat([1, 2], n // 2),
+                           "mag": np.round(v, 2)})
+        ds = SurveyDataset(df, ColumnRoles(x="x", y="y", line="line", field="mag"),
+                           DatasetMeta(name="t", field_kind=FieldKind.TOTAL_FIELD, crs="EPSG:32633"))
+        return checks.run_qc(ds, checks.QCParameters()).summary
+
+    s = summary(smooth)
+    assert s["value_rounding_step"] == 0.01
+    assert all(sig <= floor * (1 + 1e-9) for sig in s["fourth_difference_noise_sigma"].values())
+    assert "On 2 of 2 line(s)" in s["noise_note"] and "cannot be measured" in s["noise_note"]
+
+    s = summary(smooth + rng.normal(0, 0.05, n))
+    assert "noise_note" not in s
+    assert all(sig == pytest.approx(0.05, rel=0.15) for sig in s["fourth_difference_noise_sigma"].values())
+
+
 def test_duplicates_spacing_sampling_speed():
     x = np.array([0, 1, 2, 2, 3, 10, 11.0])
     y = np.zeros(7)

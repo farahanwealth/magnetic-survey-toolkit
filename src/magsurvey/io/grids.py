@@ -25,6 +25,11 @@ from magsurvey.core.errors import ImportFormatError, MetadataError
 RASTER_DRIVERS = {".tif": "GTiff", ".tiff": "GTiff", ".asc": "AAIGrid", ".grd": "GSAG"}
 TESTED_RASTER_READ = (".tif", ".tiff", ".asc", ".grd")
 EXPERIMENTAL_READ = (".gxf",)
+#: GDAL's GXF driver returns blank nodes (``!`` in compressed GXF) as this value
+#: without reporting a no-data value (seen with the USGS OFR 2006-1170 grids).
+GDAL_GXF_DUMMY = -1.0e12
+#: No magnetic quantity reaches this magnitude; such values are undeclared no-data markers.
+IMPLAUSIBLE_MAGNITUDE = 1.0e10
 
 
 def save_grid_npz(grid: GridDataset, path: str | Path) -> None:
@@ -107,8 +112,7 @@ def read_raster(path: str | Path, *, field_kind: str = "unknown", unit: str = "n
         if src.count != 1:
             notes.append(f"Raster has {src.count} bands; only band 1 was read.")
         data = src.read(1).astype(float)
-        if src.nodata is not None and np.isfinite(src.nodata):
-            data[data == src.nodata] = np.nan
+        notes.extend(_mask_nodata(data, src.driver, src.nodata))
         t = src.transform
         if not (np.isclose(t.b, 0) and np.isclose(t.d, 0)):
             raise ImportFormatError("Rotated rasters are not supported")
@@ -145,6 +149,26 @@ def read_raster(path: str | Path, *, field_kind: str = "unknown", unit: str = "n
     if not np.isfinite(data_n).any():
         raise MetadataError("Raster contains no valid values")
     return GridDataset(values=data_n, x0=x0, y0=y0, dx=dx, dy=dy, meta=meta), notes
+
+
+def _mask_nodata(data: np.ndarray, driver: str, nodata: float | None) -> list[str]:
+    """Set declared blank nodes to NaN in place; report values that look like undeclared ones."""
+    notes: list[str] = []
+    if nodata is not None and np.isfinite(nodata):
+        data[data == nodata] = np.nan
+    elif driver == "GXF":
+        blank = np.isclose(data, GDAL_GXF_DUMMY, rtol=1e-6, atol=0.0)
+        if blank.any():
+            data[blank] = np.nan
+            notes.append(f"{int(blank.sum())} blank node(s) of the GXF grid (returned by GDAL as {GDAL_GXF_DUMMY:g}, "
+                         "its GXF dummy value) set to no-data.")
+    huge = np.isfinite(data) & (np.abs(data) >= IMPLAUSIBLE_MAGNITUDE)
+    if huge.any():
+        vals = ", ".join(f"{v:g}" for v in np.unique(data[huge])[:3])
+        notes.append(f"WARNING: {int(huge.sum())} node(s) have values of magnitude 1e10 or more ({vals}). No magnetic "
+                     "quantity is that large: they are probably no-data markers that the file does not declare. They "
+                     "were NOT changed; re-export the grid with its no-data value declared.")
+    return notes
 
 
 def _xy_unit(crs: str) -> str:

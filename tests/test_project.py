@@ -88,3 +88,27 @@ def test_remove_dataset_protection(tmp_path, example_dir):
     p.remove_dataset(vd.output.id)
     assert vd.output.id not in p.dataset_entries()
     assert len(p.history) == 3  # history keeps the record
+
+
+def test_dataset_cache_is_bounded_and_dropped_datasets_reload(tmp_path):
+    """Large surveys: datasets loaded from disk are not all kept in memory."""
+    import pandas as pd
+
+    from magsurvey.io.tabular import dataframe_to_dataset
+
+    p = Project.create(tmp_path / "p", "cache")
+    n = 20_000
+    ids = []
+    for k in range(4):
+        df = pd.DataFrame({"x": np.arange(n, dtype=float), "y": np.zeros(n), "f": np.full(n, float(k))})
+        ids.append(p.add_external(dataframe_to_dataset(df, {"x": "x", "y": "y", "field": "f"}, name=f"d{k}",
+                                                       field_kind="anomaly")))
+    one = int(p.get(ids[0]).data.memory_usage(index=False).sum())
+    p.cache_bytes = int(2.5 * one)  # room for two of them
+    p.get(ids[1])
+    assert len(p._cache) <= 2
+    assert sum(int(d.data.memory_usage(index=False).sum()) for d in p._cache.values()) <= p.cache_bytes
+    again = p.get(ids[0])  # read again from disk if it was dropped: same content
+    assert float(again.data["f"].iloc[0]) == 0.0 and again.content_hash() == p._data["datasets"][ids[0]]["content_hash"]
+    p.cache_bytes = 1  # even with no room, the dataset just used stays
+    assert p.get(ids[3]) is p._cache[ids[3]] and len(p._cache) == 1

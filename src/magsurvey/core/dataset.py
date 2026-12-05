@@ -84,11 +84,17 @@ class Corrections:
     """Names of corrections recorded in :attr:`DatasetMeta.corrections`."""
 
     DIURNAL = "diurnal"
+    #: Time variation removed from repeated base-station readings (loops) instead of a recording base.
+    LOOP_DRIFT = "loop_drift"
+    #: Positions moved to where each reading was measured (lag / parallax).
+    LAG = "lag"
     MAIN_FIELD = "main_field"
     TIE_LINE_LEVELLING = "tie_line_levelling"
     MICROLEVELLING = "microlevelling"
     QC_EDIT = "qc_edit"
     UNIT_CONVERSION = "unit_conversion"
+    #: Either of these removes the time variation of the external field.
+    TIME_VARIATION = (DIURNAL, LOOP_DRIFT)
 
 
 #: Semantic column roles understood by the engine.
@@ -510,21 +516,27 @@ class GridDataset:
         y = np.atleast_1d(np.asarray(y, dtype=float))
         fx = (x - self.x0) / self.dx
         fy = (y - self.y0) / self.dy
-        out = np.full(np.broadcast(fx, fy).shape, np.nan)
-        inside = (fx >= 0) & (fx <= self.nx - 1) & (fy >= 0) & (fy <= self.ny - 1)
-        if not inside.any():
-            return out
-        fxi, fyi = fx[inside], fy[inside]
-        j0 = np.clip(np.floor(fxi).astype(int), 0, self.nx - 2)
-        i0 = np.clip(np.floor(fyi).astype(int), 0, self.ny - 2)
-        tx, ty = fxi - j0, fyi - i0
+        fx, fy = np.broadcast_arrays(fx, fy)
+        out = np.full(fx.shape, np.nan)
         v = self.values
-        total = np.zeros(fxi.shape)
-        for vi, w in ((v[i0, j0], (1 - tx) * (1 - ty)), (v[i0, j0 + 1], tx * (1 - ty)),
-                      (v[i0 + 1, j0], (1 - tx) * ty), (v[i0 + 1, j0 + 1], tx * ty)):
-            # zero-weight neighbours must not contribute (0 * NaN would hide valid nodes next to gaps)
-            total += np.where(w > 0, vi * w, 0.0)
-        out[inside] = total
+        flat_x, flat_y, flat_out = fx.ravel(), fy.ravel(), out.reshape(-1)
+        step = 1_000_000  # points per block: keeps the temporary arrays small for surveys of millions of points
+        for a in range(0, flat_x.size, step):
+            bx, by = flat_x[a:a + step], flat_y[a:a + step]
+            inside = (bx >= 0) & (bx <= self.nx - 1) & (by >= 0) & (by <= self.ny - 1)
+            if not inside.any():
+                continue
+            fxi, fyi = bx[inside], by[inside]
+            j0 = np.clip(np.floor(fxi).astype(int), 0, self.nx - 2)
+            i0 = np.clip(np.floor(fyi).astype(int), 0, self.ny - 2)
+            tx, ty = fxi - j0, fyi - i0
+            total = np.zeros(fxi.shape)
+            for vi, w in ((v[i0, j0], (1 - tx) * (1 - ty)), (v[i0, j0 + 1], tx * (1 - ty)),
+                          (v[i0 + 1, j0], (1 - tx) * ty), (v[i0 + 1, j0 + 1], tx * ty)):
+                # zero-weight neighbours must not contribute (0 * NaN would hide valid nodes next to gaps)
+                total += np.where(w > 0, vi * w, 0.0)
+            block = flat_out[a:a + step]
+            block[inside] = total
         return out
 
     def content_hash(self) -> str:

@@ -23,6 +23,11 @@ adjustment):
 * ``network_least_squares`` – one constant offset per line **and** per tie, solving
   :math:`c_{line} - c_{tie} = \delta` in the least-squares sense with the
   constraint that tie offsets average to zero (gauge condition).
+* ``network_robust`` – the same network with Huber weights (Huber, 1964),
+  found by iteratively reweighted least squares: crossovers that disagree with
+  the rest (a level error that changes along a tie, a spike at a crossing)
+  count less, so they cannot pull whole lines. The weight of every crossover
+  is reported.
 
 Assumptions & limitations
 -------------------------
@@ -38,12 +43,12 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from scipy.sparse import coo_matrix
+from scipy.sparse import coo_matrix, diags
 from scipy.sparse.linalg import lsqr
 
 from magsurvey.qc.lines import along_line_distance, line_groups
 
-METHODS = ("ties_fixed_constant", "ties_fixed_linear", "network_least_squares")
+METHODS = ("ties_fixed_constant", "ties_fixed_linear", "network_least_squares", "network_robust")
 
 
 def _bbox(x, y):
@@ -59,11 +64,54 @@ def _segments_in_box(x, y, box, pad):
     return np.nonzero((sx1 >= x0 - pad) & (sx0 <= x1 + pad) & (sy1 >= y0 - pad) & (sy0 <= y1 + pad))[0]
 
 
+#: The value at a crossover is interpolated between the nearest records with a
+#: value on either side, but only if they are at most this many median
+#: along-line steps apart. A crossover in a longer gap is not used.
+MAX_GAP_STEPS = 5.0
+
+
+def _valued(idx: np.ndarray, x: np.ndarray, y: np.ndarray, dist: np.ndarray, v: np.ndarray):
+    """A line's along-line distances and values where both exist, and the widest gap that may be bridged."""
+    placed = np.isfinite(x[idx]) & np.isfinite(y[idx])
+    steps = np.diff(dist[idx][placed])
+    steps = steps[steps > 0]
+    limit = MAX_GAP_STEPS * float(np.median(steps)) if steps.size else 0.0
+    ok = placed & np.isfinite(v[idx])
+    return dist[idx][ok], v[idx][ok], limit
+
+
+def _value_at(d: np.ndarray, val: np.ndarray, limit: float, dc: float) -> float:
+    """Value at along-line distance ``dc``, linear between the valued records either side.
+
+    ``d`` is non-decreasing. NaN beyond the first or last valued record, or in a
+    gap wider than ``limit``.
+    """
+    if d.size == 0 or not np.isfinite(dc):
+        return np.nan
+    eps = 1e-9 * max(1.0, abs(float(d[-1])))  # rounding in the crossover's distance
+    if dc < d[0] - eps or dc > d[-1] + eps:
+        return np.nan
+    dc = min(max(dc, float(d[0])), float(d[-1]))
+    k = int(np.searchsorted(d, dc, side="left"))  # first valued record at or beyond dc
+    if d[k] - dc <= eps:
+        return float(val[k])
+    d0, d1 = d[k - 1], d[k]
+    if d1 - d0 > limit:
+        return np.nan
+    return float(val[k - 1] + (dc - d0) / (d1 - d0) * (val[k] - val[k - 1]))
+
+
 def find_crossovers(x, y, values, line_ids, line_type: dict) -> pd.DataFrame:
     """Intersections between every traverse line and every tie line.
 
     Returns a table with positions, interpolated values on both lines, along-line
     distances and the misfit ``tie_value - line_value``.
+
+    The crossing is found from the records' positions, whether or not they have
+    a value. The value at the crossing is interpolated along each line between
+    the nearest records that have one, if they are at most ``MAX_GAP_STEPS``
+    median steps apart. ``out.attrs["skipped_in_gaps"]`` counts the crossings
+    that fall in longer gaps and were left out.
     """
     x = np.asarray(x, float)
     y = np.asarray(y, float)
@@ -73,6 +121,7 @@ def find_crossovers(x, y, values, line_ids, line_type: dict) -> pd.DataFrame:
     lines = [k for k in groups if line_type.get(k) == "line"]
     ties = [k for k in groups if line_type.get(k) == "tie"]
     boxes = {k: _bbox(x[i], y[i]) for k, i in groups.items() if i.size >= 2}
+    valued = {k: _valued(i, x, y, dist, v) for k, i in groups.items() if i.size >= 2}
     rows = []
     for L in lines:
         iL = groups[L]
@@ -105,16 +154,15 @@ def find_crossovers(x, y, values, line_ids, line_type: dict) -> pd.DataFrame:
                 ta, ub = t[a, b], u[a, b]
                 i0, j0 = iL[sl[a]], iT[st[b]]
                 i1, j1 = iL[sl[a] + 1], iT[st[b] + 1]
-                vl = v[i0] + ta * (v[i1] - v[i0])
-                vt = v[j0] + ub * (v[j1] - v[j0])
-                if not (np.isfinite(vl) and np.isfinite(vt)):
-                    continue
+                dl = dist[i0] + ta * (dist[i1] - dist[i0])
+                dt = dist[j0] + ub * (dist[j1] - dist[j0])
+                vl = _value_at(*valued[L], dl)
+                vt = _value_at(*valued[T], dt)
                 rows.append({
                     "line": L, "tie": T,
                     "x": p[a, 0] + ta * r[a, 0], "y": p[a, 1] + ta * r[a, 1],
                     "line_value": vl, "tie_value": vt, "misfit": vt - vl,
-                    "line_distance": dist[i0] + ta * (dist[i1] - dist[i0]),
-                    "tie_distance": dist[j0] + ub * (dist[j1] - dist[j0]),
+                    "line_distance": dl, "tie_distance": dt,
                 })
     cols = ["line", "tie", "x", "y", "line_value", "tie_value", "misfit", "line_distance", "tie_distance"]
     out = pd.DataFrame(rows, columns=cols)
@@ -124,6 +172,9 @@ def find_crossovers(x, y, values, line_ids, line_type: dict) -> pd.DataFrame:
         tol = 1e-6 * max(np.nanmax(np.abs(x)), 1.0)
         key = pd.DataFrame({"line": out.line, "tie": out.tie, "kx": np.round(out.x / tol), "ky": np.round(out.y / tol)})
         out = out.loc[~key.duplicated()].reset_index(drop=True)
+    in_gap = ~np.isfinite(out.misfit.to_numpy(float))
+    out = out.loc[~in_gap].reset_index(drop=True)
+    out.attrs["skipped_in_gaps"] = int(in_gap.sum())
     return out
 
 
@@ -139,7 +190,8 @@ def level_lines(
     dist = along_line_distance(x, y, line_ids)
     correction = np.zeros(v.size)
     rows = []
-    report: dict = {"method": method, "crossovers": int(len(xo))}
+    report: dict = {"method": method, "crossovers": int(len(xo)),
+                    "crossovers_skipped_in_gaps": int(xo.attrs.get("skipped_in_gaps", 0))}
     if len(xo) == 0:
         report["warning"] = "No crossovers found: check line/tie classification."
         return v.copy(), xo, pd.DataFrame(columns=["line", "type", "n_crossovers", "correction"]), report
@@ -168,7 +220,7 @@ def level_lines(
                 correction[idx] = c
                 rows.append({"line": k, "type": "line", "n_crossovers": len(sub), "correction": c,
                              "slope_per_unit": 0.0})
-    else:  # network least squares
+    else:  # network adjustments
         names = list(groups)
         col = {k: i for i, k in enumerate(names)}
         n_eq = len(xo)
@@ -182,7 +234,13 @@ def level_lines(
         vals = np.concatenate([vals, np.full(len(tie_cols), w / max(len(tie_cols), 1))])
         A = coo_matrix((vals, (r_idx, c_idx)), shape=(n_eq + 1, len(names))).tocsr()
         rhs = np.concatenate([xo.misfit.to_numpy(), [0.0]])
-        sol = lsqr(A, rhs, atol=1e-12, btol=1e-12)[0]
+        if method == "network_robust":
+            sol, weights, info = _huber_network(A, rhs, n_eq)
+            xo = xo.copy()
+            xo["weight"] = weights
+            report.update(info)
+        else:
+            sol = lsqr(A, rhs, atol=1e-12, btol=1e-12)[0]
         involved = set(xo.line) | set(xo.tie)
         for k, idx in groups.items():
             c = float(sol[col[k]]) if k in involved else np.nan
@@ -207,7 +265,51 @@ def level_lines(
         misfit_median_abs_after=float(np.median(np.abs(xo.misfit_after))),
         lines_without_crossovers=[str(r["line"]) for r in rows if r["type"] == "line" and r["n_crossovers"] == 0],
     )
-    return levelled, xo, pd.DataFrame(rows), report
+    table = pd.DataFrame(rows)
+    # Median misfit (tie - line) of each line's and each tie's crossovers, before
+    # and after: a tie far from zero after a ties-fixed levelling is a tie that
+    # disagrees with the others.
+    for when, col in (("before", "misfit"), ("after", "misfit_after")):
+        med = pd.concat([xo.groupby("line")[col].median(), xo.groupby("tie")[col].median()])
+        med = med[~med.index.duplicated()]
+        table[f"median_misfit_{when}"] = table["line"].map(med).astype(float)
+    return levelled, xo, table, report
+
+
+#: Huber's tuning constant: 95 % efficiency when the misfits are Gaussian.
+HUBER_K = 1.345
+
+
+def _huber_network(A, rhs, n_eq: int, max_iter: int = 50):
+    """Network adjustment with Huber weights by iteratively reweighted least squares.
+
+    Each pass solves the weighted least-squares problem, then gives every
+    crossover the weight w = min(1, k·s/|r|): r is its misfit left after
+    levelling, s = 1.4826·median|r| a robust scale (taken about zero, as the
+    misfits after levelling should be) and k = HUBER_K. A crossover within k·s
+    keeps full weight; a larger one counts only as much as one k·s away, so a
+    few bad crossovers cannot pull a line far. The gauge row keeps weight 1.
+    s is kept above 1e-6 of the largest misfit: on noise-free data the misfits
+    left go to zero, and the weights would otherwise follow round-off.
+    Returns (solution, weights, report entries).
+    """
+    weights = np.ones(n_eq)
+    sol = np.zeros(A.shape[1])
+    floor = 1e-6 * max(float(np.max(np.abs(rhs[:n_eq]))), 1e-12)
+    scale = np.nan
+    it = 0
+    for it in range(1, max_iter + 1):
+        sw = diags(np.concatenate([np.sqrt(weights), [1.0]]))
+        new = lsqr(sw @ A, sw @ rhs, atol=1e-12, btol=1e-12)[0]
+        change = float(np.max(np.abs(new - sol)))
+        sol = new
+        r = rhs[:n_eq] - A[:n_eq] @ sol
+        scale = max(1.4826 * float(np.median(np.abs(r))), floor)
+        weights = np.minimum(1.0, HUBER_K * scale / np.maximum(np.abs(r), 1e-300))
+        if it > 1 and change <= 1e-6 * (1.0 + float(np.max(np.abs(sol)))):
+            break
+    return sol, weights, {"robust_scale": scale, "robust_iterations": it,
+                          "crossovers_downweighted": int(np.sum(weights < 1.0))}
 
 
 def _correction_at(line, distance, groups, dist, correction):

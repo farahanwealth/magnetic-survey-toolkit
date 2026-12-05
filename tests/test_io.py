@@ -36,6 +36,38 @@ def test_sniff_no_header():
     assert s.header_line is None and s.columns == ["col1", "col2", "col3"]
 
 
+def test_a_first_record_with_missing_values_is_not_taken_for_a_header(tmp_path):
+    """As in the USGS Santa Fe East line data: the first record has '*' for the
+    magnetometer channels, so it has fewer numbers than the next record, but it
+    is mostly numbers and is data."""
+    rows = ["1.00   90.00   413574.21   3986796.39   15:16:58.94   *          *",
+            "1.00   90.00   413576.78   3986796.31   15:16:59.00   51057.07   51052.50",
+            "1.00   90.00   413580.88   3986796.13   15:16:59.10   51057.08   51052.50"]
+    s = sniff_text("\n".join(rows))
+    assert s.header_line is None and s.columns == [f"col{j}" for j in range(1, 8)]
+    assert s.first_data_line == 1
+    # a real header is still found
+    assert sniff_text("LINE DIR X Y TIME MAG1 MAG2\n" + "\n".join(rows)).header_line == 1
+
+
+def test_import_report_leaves_out_sniffer_advice_the_spec_overrode(tmp_path):
+    """With the column names and roles given, the sniffer's guesses about the
+    header and the roles do not belong in the import report."""
+    text = "# survey\n" + "\n".join(f"{i}.0 {2 * i}.0 {50000 + i}.5" for i in range(10))
+    path = write(tmp_path, text, "d.xyz")
+    assert any("No header row detected" in n for n in sniff_text(text).notes)
+    assert any("Suggested roles" in n for n in sniff_text(text).notes)
+    roles = {"x": "E", "y": "N", "field": "MAG"}
+    _, rep = read_table(ImportSpec(path=path, header_line=None, column_names=["E", "N", "MAG"], roles=roles,
+                                   field_kind="total_field", crs="EPSG:32633"))
+    assert not any("No header row detected" in n or "Suggested roles" in n for n in rep.notes)
+    # without names the generic ones are used, and the report says so
+    _, rep = read_table(ImportSpec(path=path, roles={"x": "col1", "y": "col2", "field": "col3"},
+                                   field_kind="total_field", crs="EPSG:32633"))
+    assert any("No header row detected" in n for n in rep.notes)
+    assert not any("Suggested roles" in n for n in rep.notes)
+
+
 def write(tmp_path, text, name="d.csv"):
     p = tmp_path / name
     p.write_text(text)
@@ -182,6 +214,32 @@ def test_raster_roundtrip_preserves_registration(tmp_path, ext):
     assert g2.sample([g.x0 + 40.0], [g.y0 + 30.0])[0] == pytest.approx(19.0)
     if ext == ".tif":
         assert g2.meta.field_kind == FieldKind.ANOMALY and g2.meta.crs == "EPSG:32633"
+
+
+def test_gxf_blank_nodes_and_undeclared_markers():
+    from magsurvey.io.grids import GDAL_GXF_DUMMY, _mask_nodata
+
+    a = np.array([[GDAL_GXF_DUMMY, 1.0], [2.0, -9999.0]], dtype=np.float32).astype(float)  # as GDAL returns it
+    notes = _mask_nodata(a, "GXF", None)
+    assert np.isnan(a[0, 0]) and a[1, 1] == -9999.0 and "1 blank node(s) of the GXF grid" in notes[0]
+    b = np.array([[GDAL_GXF_DUMMY, 1.0]])
+    assert _mask_nodata(b, "GTiff", None)[0].startswith("WARNING: 1 node(s)") and b[0, 0] == GDAL_GXF_DUMMY
+    c = np.array([[-9999.0, 1.0]])
+    assert _mask_nodata(c, "GTiff", -9999.0) == [] and np.isnan(c[0, 0])
+
+
+@needs_rasterio
+def test_undeclared_no_data_marker_is_reported_not_changed(tmp_path):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    v = np.array([[1.0, 2.0], [1e30, 4.0]])
+    with rasterio.open(tmp_path / "m.tif", "w", driver="GTiff", width=2, height=2, count=1, dtype="float64",
+                       crs="EPSG:32633", transform=from_origin(0, 20, 10, 10)) as dst:
+        dst.write(v, 1)
+    g, notes = read_raster(tmp_path / "m.tif", field_kind="anomaly")
+    assert np.nanmax(g.values) == 1e30
+    assert any("1 node(s) have values of magnitude 1e10 or more (1e+30)" in n for n in notes)
 
 
 @needs_pyogrio

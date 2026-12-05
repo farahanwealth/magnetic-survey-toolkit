@@ -185,7 +185,164 @@ redistributed here; download it from the DOI.
 Look for the straight N–S seam near 6.5°E in the south. It is probably the join of
 the two sheets: a processing artefact, not geology.
 
-## 4. Map controls
+## 4. Field-data tools
+
+### A ground survey controlled by base loops
+
+Without a recording base station, you return to one base station every hour or so,
+and each block of readings sits in a *loop* between two base readings.
+
+1. Import the readings with their time, and a station column in which the base
+   readings carry one identifier (e.g. `BASE`).
+2. **Corrections → Drift correction from base re-occupations (loops)**: base
+   identifier `BASE`, base column = the station column, datum = *first* (or a
+   value, to tie several days to one level).
+3. Read the **loops** table: duration, change and drift rate of every loop. A loop
+   with a large change in a short time deserves a look (storm? base disturbed?).
+   Readings before the first or after the last base visit are left uncorrected and
+   flagged.
+
+Use loops *or* a recording base for the time variation, not both: the software
+warns if a diurnal correction is already recorded.
+
+### Lag (parallax) correction
+
+1. Find the lag in the contractor's documentation, or from a line flown in both
+   directions over a sharp anomaly: lag = (distance between the two peaks) / (2 ×
+   ground speed).
+2. **Corrections → Lag (parallax) correction**: give the lag in seconds (needs
+   times), records or metres. New coordinate columns `x_lag`, `y_lag` are added and
+   become the coordinates; the originals stay.
+3. Grid before and after: anomalies on opposite lines should line up instead of
+   forming a zig-zag.
+
+### An observatory as the base station
+
+1. Download one-minute IAGA-2002 files for the survey days from a geomagnetic
+   observatory, preferably the nearest one (INTERMAGNET, USGS or BGS services).
+   Read the data licence: INTERMAGNET data are by default for non-commercial use
+   with acknowledgement.
+2. **Import observatory data (IAGA-2002)**: choose all the day files at once. The
+   dialog summarises the station, data type, time span and which total field it
+   will use. Times are UTC.
+3. **Corrections → Diurnal correction** with the observatory as *base*. The report
+   gives the distance from the observatory to the survey: judge it with the
+   survey's latitude and the magnetic activity.
+
+*Variation* data have no baselines, so their level is arbitrary but their change
+with time is right. In the USGS files for Boulder (BOU) on 1 March 2024, the
+variation F minus the adjusted F is 22.00 nT at every one of the 360 minutes.
+
+### ASEG-GDF2 line data (Australia)
+
+Choose the `.dat` file in **Import data**. The `.dfn` next to it gives the column
+names, units and NULL values, so there is nothing to guess. If a `PROJ` record names
+a coordinate system with an exact EPSG match, the CRS box is filled with it and its
+source is stated: check it before importing. The `.dfn` and description files are
+stored in the project with the data.
+
+If the file also has longitude/latitude columns, map them too. The check before
+import then compares the x/y with them in the declared CRS. It warns if they do not
+match, and names the CRSs in which they do. Two of the ASEG's own example sets name
+the wrong zone in their PROJ record, and this check catches both. A smaller offset
+that is the same on every record is reported too, with the datum that explains it
+(see the Yathong example below).
+
+Files from Geoscience Australia have no PROJ record; their coordinate fields carry
+attributes such as `epsgcode=4283` or `IntrepidProjectionString=SUTM55`. The CRS box
+is then filled from those, the source is stated, and contradictions between them
+are listed in the checklist.
+
+**Large files.** A survey of millions of records can be imported:
+- The dialog checks only the first 32 MB, and says so. The import button gives the
+  estimated number of records in the whole file, which is read when you import it.
+- Copying the raw file into the project runs in the background, with the status
+  bar showing progress.
+- **Columns to import** leaves out channels you do not need. Columns with a role
+  are always imported. Leaving columns out saves time and memory; a dozen channels
+  of 24 million records take about 2.5 GB.
+
+**Line types given as codes.** Some files give the line type as a number (in
+Geoscience Australia's files, 2 for a traverse line and 4 for a tie). Levelling and
+*Grid traverse lines only* then need **Tie-line values** set to the code the survey
+documentation gives, e.g. `4`. If no value matches, the error lists the values the
+column holds. Levelling can also find the ties by direction.
+
+## 5. Real airborne line data: USGS Santa Fe East survey
+
+The USGS publishes the raw line data and the final grid of a helicopter survey
+flown in December 2005 east of Santa Fe, New Mexico (Bankey et al., 2006, USGS
+Open-File Report 2006-1170, public domain):
+<https://pubs.usgs.gov/of/2006/1170/>. Download *downloads → linedata →
+sfelinedata.zip* (135 MB of text, 553 943 records) and, to compare, *downloads →
+grids → sfemaggrd.zip*. Read `appA` (the contractor's report) and
+`sfe_05_meta.txt` first.
+
+| Step | Setting | Why |
+|---|---|---|
+| Import `sfelinedata.xyz` | delimiter *whitespace*, no header row, 21 column names from the documentation; field = `airmag`, x/y = `nad27_x`/`nad27_y`, lon/lat = `longitude`/`latitude`, elevation = `galt`, line = `line`; total field | `airmag` is the raw magnetometer channel; the `Line`/`Tie` tags give the line types |
+| CRS | **EPSG:26713** (NAD27 / UTM zone 13N) | the grids are in NAD27; with the 3-parameter datum shift named in the USGS grid file, the file's longitude/latitude give its NAD27 coordinates to 0.4 m (median). The import warns that x/y and longitude/latitude are 52 m apart: expected, because the longitude/latitude are WGS 84 |
+| QC | defaults | 94 327 records have no `airmag` value (`*`); the 2 records at longitude = latitude = 0 are flagged |
+| Diurnal | *base values in a column*: `bmagf`, datum value 50 700 nT | reproduces the contractor's `magd` to the file's 0.01 nT |
+| Main field | fixed date 2005-12-05, heights from `galt` | |
+| Levelling | **network_robust** | three tie lines carry a level error of about −180 nT, and on one it changes along the tie (see below) |
+| Gridding | minimum curvature, 50 m, blanking 300 m, **Grid traverse lines only** | the USGS grid is 50 m and leaves out the tie lines |
+| Microlevelling | azimuth 90°, line spacing 200 m, factor 4, amplitude limit 2 nT | the parameters in the USGS report |
+
+What to look at:
+
+- **Levelling with the ties fixed makes it worse here.** The operation warns and
+  names the three ties (2680, 2682, 2712) whose median misfit stays near −180 nT:
+  the contractor corrected them by +180 nT. The network methods adjust the ties too.
+- **A tie whose error changes along its length.** On its six northernmost
+  crossovers, tie 2712's misfit is only −87 to −152 nT, against −180 nT along the
+  rest. Least squares lets those six crossovers pull the northern lines by
+  11–23 nT; `network_robust` down-weights them.
+- **The main field.** The contractor's `igrf` channel, labelled "IGRF 2000 value",
+  equals IGRF-14 on 2005-12-05 plus a constant 169.1 nT; after a plane is removed,
+  0.02 nT is left. The constant is unexplained (IGRF-14 at epoch 2000.0 does not fit
+  either). A constant does not change the anomaly pattern, but it moves the whole
+  map.
+- **The result.** The final grid equals the USGS grid plus a constant 82.0 nT,
+  with a std of 3.3 nT about it and a correlation of 0.9996 (165 763 common nodes).
+  The constant comes from two sources: the 169.1 nT of the main field, and the
+  levelling datum. The network methods keep the mean tie correction at zero, which
+  moved the lines by −87.3 nT (median). The difference shows east–west bands, one
+  line wide, of a few nT: the two levellings differ line by line. It also shows
+  scattered spikes over the steepest anomalies, where the two gridding programs
+  differ.
+
+  ![Santa Fe East: the toolkit's final grid, the USGS grid and their difference](images/sfe_validation.png)
+
+## 6. A large survey: Geoscience Australia's Yathong line data
+
+Geoscience Australia delivers the line data of government surveys on request
+through its Geophysical Archive Data Delivery System. The Yathong survey (P5023,
+New South Wales, 2023) arrives as a 1.2 GB zip. Inside is one ASEG-GDF2 file of 24
+million records (7.7 GB), with its `.dfn` and a `.des` that describes the survey;
+read the `.des` first. The scripts in `examples/ga_yathong` repeat what follows.
+
+| Step | Setting | Why |
+|---|---|---|
+| Import the `.dat` | field `mag_1_diur_igrf`, **Anomaly**; x/y `EASTING`/`NORTHING`, lon/lat, line, line type, elevation `gnss_height_geoid`; **Columns to import**: also `DATE`, `igrf` and the two later stages, `_tie` and `_tie_micro` | the file holds the anomaly after the contractor's diurnal and main-field corrections, before and after their levelling; leaving out the other 9 channels saves 1.7 GB |
+| CRS | **EPSG:7855** (GDA2020 / MGA zone 55), filled in from the field attributes | the check reports that the longitude/latitude are GDA94, 1.6 m away: the file's own labels contradict each other |
+| Levelling | **network_robust**, line types from the column, **Tie-line values `4`** | 2 marks the traverse lines, 4 the ties; the toolkit checks the code against the line directions |
+| Gridding | minimum curvature, 100 m, blanking 400 m, **Grid traverse lines only**, tie-line values `4` | a 50 m grid of this survey would need about 5.5 million nodes, above the toolkit's limit of 4 million |
+| Microlevelling | azimuth 90°, line spacing 200 m, factor 4, amplitude limit 2 nT | as for Santa Fe East |
+
+What to look at:
+
+- **Your levelling and the contractor's agree line by line** to 0.03 nT (std). The
+  crossover misfit falls from 3.41 to 0.56 nT RMS; the contractor's tie-levelled
+  channel has 0.48 nT. The contractor moved the tie lines too, by up to ±2 nT;
+  holding the ties fixed leaves twice the misfit.
+- **The main field.** The `igrf` channel is IGRF-13 at one date for the whole
+  survey, not IGRF-14: the two differ by about 39 nT here, because IGRF-13's
+  forecast of the field after 2020 was wrong at this site. See theory note 2.4.
+- **Microlevelling** removes about as much as the contractor's (0.32 against 0.43 nT RMS), but not in the
+  same places. Its method is not described in the file, so it cannot be reproduced.
+
+## 7. Map controls
 
 The map toolbar sits to the right of the tabs. On narrow windows the inactive tabs
 shrink to icons, and on very narrow ones the map tools move to a second row.
@@ -214,7 +371,7 @@ shrink to icons, and on very narrow ones the map tools move to a second row.
 - Longitude/latitude datasets are drawn in degrees, with the 1/cos(latitude)
   aspect, before you project them.
 
-## 5. Things the software will refuse (by design)
+## 8. Things the software will refuse (by design)
 
 | Request | Why it is refused | What to do |
 |---|---|---|

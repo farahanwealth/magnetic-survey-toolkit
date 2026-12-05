@@ -41,14 +41,16 @@ STAGES: tuple[Stage, ...] = (
     Stage("import", 1, "Import & declare", "Import",
           "Bring data in and declare what it is: coordinates, units and field kind.",
           (("Declare and convert", ("io.declare_metadata", "io.project_coordinates")),),
-          actions=("import_table", "import_grid")),
+          actions=("import_table", "import_grid", "import_iaga2002")),
     Stage("qc", 2, "Quality control", "QC",
           "Flag spikes, gaps, duplicates and bad positions. Flags never delete data.",
           (("Check", ("qc.run_checks", "qc.identify_lines")), ("Edit (explicit)", ("qc.apply_flags",))),
           needs="survey"),
     Stage("correct", 3, "Corrections", "Correct",
           "Remove time variations and the main field, then level the lines.",
-          (("Field corrections", ("corrections.diurnal", "corrections.igrf_parameters", "corrections.igrf_removal")),
+          (("Positions", ("corrections.lag",)),
+           ("Time variation", ("corrections.diurnal", "corrections.diurnal_column", "corrections.loop_drift")),
+           ("Main field", ("corrections.igrf_parameters", "corrections.igrf_removal")),
            ("Levelling", ("corrections.tie_line_levelling",))),
           needs="survey"),
     Stage("grid", 4, "Gridding", "Grid",
@@ -84,11 +86,15 @@ STAGES: tuple[Stage, ...] = (
 STAGE_BY_KEY = {s.key: s for s in STAGES}
 
 #: Operations that are reached through dialogs rather than the operation panel.
-DIALOG_OPERATIONS = {"io.import_table": "import_table", "io.import_grid": "import_grid"}
+DIALOG_OPERATIONS = {"io.import_table": "import_table", "io.import_grid": "import_grid",
+                     "io.import_iaga2002": "import_iaga2002"}
 
 #: Titles and one-line descriptions of interface actions (dialogs).
 ACTIONS: dict[str, tuple[str, str]] = {
-    "import_table": ("Import survey table…", "CSV, TXT or XYZ points: column roles are suggested for you."),
+    "import_table": ("Import survey table…", "CSV, TXT, XYZ or ASEG-GDF2 (.dat + .dfn) points: column roles "
+                                             "are suggested for you."),
+    "import_iaga2002": ("Import observatory data (IAGA-2002)…", "A geomagnetic observatory as the base station "
+                                                                "(INTERMAGNET, USGS, BGS): UTC times and total field."),
     "import_grid": ("Import grid…", "GeoTIFF, ESRI ASCII or Surfer grid."),
     "export_dataset": ("Export selected dataset…", "CSV, XYZ, GeoPackage, GeoTIFF/ASC/GRD or a figure."),
     "report_html": ("Processing report (HTML)…", "Every step, parameter and warning, with maps."),
@@ -165,10 +171,48 @@ LEARN: dict[str, Learn] = {
         ("Total-field readings with a base-station magnetometer recording during the survey.",),
         ("Both clocks must refer to the same time (declare the time zones at import): a one-hour error ruins the "
          "correction.",
-         "Far from the base (more than about 100 km) or near the equatorial electrojet the time variation differs "
-         "between base and survey."),
+         "The farther the base is from the survey, the less alike the time variations; near the equatorial "
+         "electrojet and in auroral zones they can differ even nearby. For an observatory base the distance is "
+         "reported."),
         ("Slow drifts along and between lines should disappear; repeated readings should agree better.",),
         expects=("total_field",), theory=_T2),
+    "corrections.diurnal_column": Learn(
+        ("The base-station reading is already merged into the survey file, one value per record (columns such as "
+         "'bmagf', 'BASEMAG' or 'DIURNAL' in contractor files).",),
+        ("Read the file's documentation: some files hold the base READING, others the CORRECTION already "
+         "computed; only a reading belongs here.",
+         "The merge was done by whoever made the file: you cannot check its time matching here."),
+        ("Compare with a corrected channel in the same file, if there is one: the differences should be a constant "
+         "(the datum).",),
+        expects=("total_field",), theory=_T2),
+    "corrections.loop_drift": Learn(
+        ("Ground surveys that returned to a base station every so often instead of running a recording base.",),
+        ("Only the change BETWEEN visits is known; it is assumed linear. Long loops miss faster variations.",
+         "Readings before the first or after the last base visit cannot be corrected.",
+         "Mark every base reading with the same identifier in one column (e.g. station = BASE)."),
+        ("The loops table: rates of a few nT per hour are usual on quiet days; a loop much larger than the others "
+         "deserves a look at the field notes.",
+         "Repeated readings at ordinary stations should agree better after correction."),
+        expects=("total_field",), theory=_T2),
+    "corrections.lag": Learn(
+        ("Before gridding moving-platform data (airborne, vehicle, walking magnetometer with GPS), when the "
+         "processing delay or the antenna-to-sensor offset is known.",),
+        ("A wrong sign doubles the error instead of removing it: a positive lag moves readings back along the line.",
+         "Lag in seconds needs reliable times; in metres it needs projected coordinates.",
+         "The first readings of each line lose their position (they are flagged, not deleted)."),
+        ("Lines flown in opposite directions: the herringbone (zig-zag) pattern over straight contacts should "
+         "disappear.",),
+        theory=_T2),
+    "io.import_iaga2002": Learn(
+        ("You have no base station of your own, or want an independent check on it, and an observatory is "
+         "reasonably near the survey.",),
+        ("Times are read as UTC (the INTERMAGNET convention); the survey times must also be in UTC or a declared "
+         "zone.",
+         "Variation data have no baselines: fine for the scalar F, not for F computed from X, Y, Z.",
+         "The farther the observatory, the less its variation resembles the variation over the survey."),
+        ("The time span must cover the whole survey, with no gaps.",
+         "Plot the observatory F: a storm (hundreds of nT) makes diurnal correction unreliable everywhere."),
+        theory=_T1),
     "corrections.igrf_parameters": Learn(
         ("Before reduction to the pole or equator: it gives the main-field inclination I and declination D.",),
         ("I and D change with time (secular variation): use the survey date, not today's.",),
@@ -374,7 +418,11 @@ KEYWORDS: dict[str, str] = {
     "enhancement.theta_map": "theta cos",
     "corrections.igrf_removal": "igrf main field core field anomaly",
     "corrections.igrf_parameters": "igrf inclination declination intensity i d f",
-    "corrections.diurnal": "diurnal base station time variation drift",
+    "corrections.diurnal": "diurnal base station time variation drift observatory",
+    "corrections.diurnal_column": "diurnal base station column merged bmag basemag",
+    "corrections.loop_drift": "loop drift base reoccupation repeat ground survey",
+    "corrections.lag": "lag parallax herringbone fiducial offset position",
+    "io.import_iaga2002": "iaga observatory intermagnet base station import",
     "corrections.tie_line_levelling": "tie line levelling leveling crossover misfit",
     "corrections.microlevelling": "micro levelling leveling decorrugation stripes",
     "interpretation.euler": "euler deconvolution depth structural index si",

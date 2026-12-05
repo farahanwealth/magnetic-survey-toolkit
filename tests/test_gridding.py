@@ -113,3 +113,33 @@ def test_accuracy_against_truth():
         ok = inner & np.isfinite(g)
         rms = np.sqrt(np.mean((g - truth)[ok] ** 2))
         assert rms < lim, f"{m}: rms {rms:.2f} nT"
+
+
+def test_grid_traverse_lines_only():
+    """The tie lines carry a +100 nT level error. Left out, the grid equals the
+    grid of the traverse lines alone; left in, they show along the ties."""
+    from magsurvey.core.dataset import ColumnRoles, SurveyDataset
+    from magsurvey.core.errors import MetadataError
+    from magsurvey.core.operations import run_operation
+
+    src = [Sphere(east=1500, north=1200, depth=400, radius=200, magnetization=Magnetization(0.03))]
+    lay = SurveyLayout(0, 3000, 0, 2400, line_spacing=200, station_spacing=20, line_direction="EW",
+                       tie_spacing=1000, height=60)
+    ds = synthetic_survey(src, lay, InducingField(50000, 60, 0))
+    fcol = ds.column_name("field")
+    df = ds.data.copy()
+    tie = (df["line_type"].astype(str).str.lower() == "tie").to_numpy()
+    df.loc[tie, fcol] += 100.0
+    with_ties = ds.derive(data=df, name="tie error", provenance=ds.meta.provenance)
+    lines_only = ds.derive(data=df.loc[~tie].reset_index(drop=True), name="lines only", provenance=ds.meta.provenance)
+    p = {"cell_size": 50.0, "blank_distance": 300.0}
+    a = run_operation("gridding.grid", {"survey": with_ties}, {**p, "exclude_tie_lines": True})
+    b = run_operation("gridding.grid", {"survey": lines_only}, p)
+    assert a.report["tie_records_excluded"] == int(tie.sum()) > 0
+    np.testing.assert_array_equal(a.output.values, b.output.values)
+    c = run_operation("gridding.grid", {"survey": with_ties}, p)
+    assert "tie_records_excluded" not in c.report
+    assert np.nanmax(np.abs(c.output.values - b.output.values)) > 20
+    plain = SurveyDataset(df, ColumnRoles(x=ds.roles.x, y=ds.roles.y, field=fcol), ds.meta)
+    with pytest.raises(MetadataError, match="line-type"):
+        run_operation("gridding.grid", {"survey": plain}, {**p, "exclude_tie_lines": True})

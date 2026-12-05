@@ -297,6 +297,7 @@ class MainWindow(QMainWindow):
         f.addSeparator()
         self._act(f, "Import &table (CSV/TXT/XYZ)…", lambda: self.import_table(), "Ctrl+I", needs_project=True)
         self._act(f, "Import &grid (GeoTIFF/ASCII)…", lambda: self.import_grid(), needs_project=True)
+        self._act(f, "Import &observatory data (IAGA-2002)…", lambda: self.import_iaga2002(), needs_project=True)
         self._act(f, "Write example data &files…", self.generate_examples)
         f.addSeparator()
         self._act(f, "&Export selected dataset…", self.export_dataset, "Ctrl+E", needs_dataset=True)
@@ -479,7 +480,7 @@ class MainWindow(QMainWindow):
     def _palette_entries(self) -> list[PaletteEntry]:
         out = []
         for name, spec in REGISTRY.items():
-            if name in ("io.import_table", "io.import_grid"):
+            if name in ("io.import_table", "io.import_grid", "io.import_iaga2002"):
                 continue
             st = stage_of(name)
             out.append(PaletteEntry(f"op:{name}", spec.title, " ".join(spec.description.split())[:140],
@@ -530,6 +531,8 @@ class MainWindow(QMainWindow):
             self.import_table()
         elif key == "import_grid":
             self.import_grid()
+        elif key == "import_iaga2002":
+            self.import_iaga2002()
         elif key == "export_dataset":
             if self.current_id is None:
                 self.toast.show_message("Select a dataset to export.", "info")
@@ -823,7 +826,11 @@ class MainWindow(QMainWindow):
             if self.project is None:
                 self.toast.show_message("Create or open a project first, then drop the file again.", "info")
                 return
-            if p.suffix.lower() in TABLE_EXT:
+            from magsurvey.io.iaga2002 import looks_like_iaga2002
+
+            if p.is_file() and looks_like_iaga2002(p):
+                self.import_iaga2002([str(p)])
+            elif p.suffix.lower() in TABLE_EXT:
                 self.import_table(str(p))
             elif p.suffix.lower() in GRID_EXT:
                 self.import_grid(str(p))
@@ -839,14 +846,27 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.Accepted:
             return
         spec = dlg.spec()
-        try:
-            rel = self.project.store_raw_file(spec.path)
-        except (OSError, ProjectError) as exc:
-            show_error(self, "Import failed", str(exc))
-            return
-        d = spec.to_dict()
-        d["path"] = rel
-        self.run_operation("io.import_table", {}, {"spec": json.dumps(d)})
+        # Copying and hashing the raw file can take a minute for a file of several GB: not in the GUI thread.
+        self._set_busy(True, "Copy the raw file into the project")
+        w = Worker(lambda progress=None: self.project.store_import_file(spec.path, spec.format))
+        self._workers.add(w)
+
+        def stored(rel, w=w):
+            self._workers.discard(w)
+            self._set_busy(False)
+            d = spec.to_dict()
+            d["path"] = rel
+            self.run_operation("io.import_table", {}, {"spec": json.dumps(d)})
+
+        def failed(msg, _tb, w=w):
+            self._workers.discard(w)
+            self._set_busy(False)
+            show_error(self, "Import failed", msg)
+
+        w.signals.finished.connect(stored)
+        w.signals.failed.connect(failed)
+        w.setAutoDelete(False)
+        self.pool.start(w)
 
     def import_grid(self, path: str | None = None):
         if self.project is None:
@@ -863,6 +883,23 @@ class MainWindow(QMainWindow):
             show_error(self, "Import failed", str(exc))
             return
         self.run_operation("io.import_grid", {}, {"path": rel, "field_kind": kind, "unit": unit})
+
+    def import_iaga2002(self, paths: list[str] | None = None):
+        if self.project is None:
+            return
+        from magsurvey.gui.dialogs.iaga_import import IagaImportDialog
+
+        dlg = IagaImportDialog(self, paths)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        v = dlg.values()
+        try:
+            rels = [self.project.store_raw_file(p) for p in v["paths"]]
+        except (OSError, ProjectError) as exc:
+            show_error(self, "Import failed", str(exc))
+            return
+        self.run_operation("io.import_iaga2002", {}, {"path": ";".join(rels), "time_zone": v["time_zone"],
+                                                     "f_source": v["f_source"], "name": v["name"]})
 
     def generate_examples(self):
         d = QFileDialog.getExistingDirectory(self, "Folder for the synthetic example data files")

@@ -6,9 +6,10 @@ survey data** — with complete processing provenance and validated algorithms.
 
 > **Status: 0.1.0 (alpha).** The scientific engine is tested against analytical
 > solutions and independent implementations (see [docs/VALIDATION.md](docs/VALIDATION.md)).
-> The desktop interface was redesigned for ease of use; it is tested automatically
-> but has not yet had a usability study, and has not been tested on real
-> commercial survey deliverables. Please report issues.
+> It has also been run on real public data: raw airborne line data from a USGS
+> survey were processed end to end and compared with the published grid. The
+> desktop interface was redesigned for ease of use. It is tested automatically but
+> has not yet had a usability study. Please report issues.
 
 ![The workspace: workflow rail, datasets, data passport, map and the operation panel with suggested next steps](docs/images/gui_workspace.png)
 
@@ -24,14 +25,14 @@ survey data** — with complete processing provenance and validated algorithms.
 | **Guided, not automatic** | The interface follows the processing chain, shows what each dataset *is* (field kind, CRS, corrections applied), suggests the sensible next step with the reason, and explains every operation (when to use it, pitfalls, how to check the result). Nothing is run or declared for you. |
 | **One engine, three interfaces** | Desktop GUI (PySide6), command line, and a plain Python API usable in Jupyter. |
 
-## Features (0.1.0)
+## Features (development version; [CHANGELOG](CHANGELOG.md) lists what is new since 0.1.0)
 
 | Area | Implemented |
 |---|---|
-| Import | CSV/TXT/XYZ (delimiter and header sniffing; Geosoft-style `Line`/`Tie` tags; malformed, missing, non-numeric, duplicate and sentinel reporting; unit conversion; time zones and midnight rollover); GeoTIFF, ESRI ASCII and Surfer ASCII grids (GDAL) |
-| QC | Spikes (median-of-3 residual, Hampel), fourth-difference noise, duplicates, gaps, sampling intervals, time reversals, GPS speed, line identification and line/tie classification — flags only, nothing deleted |
-| Corrections | Diurnal (base station, explicit datum, no extrapolation); IGRF-14 main-field removal; tie-line levelling (3 methods, crossover table); microlevelling |
-| Gridding | Minimum curvature with tension, linear, cubic, IDW, nearest; automatic cell-size suggestion; blanking by distance to data |
+| Import | CSV/TXT/XYZ (delimiter and header sniffing; Geosoft-style `Line`/`Tie` tags; malformed, missing, non-numeric, duplicate and sentinel reporting; unit conversion; time zones and midnight rollover); **ASEG-GDF2** line data (`.dfn` definitions; files of tens of millions of records read in chunks, chosen columns only); **IAGA-2002** observatory files; GeoTIFF, ESRI ASCII and Surfer ASCII grids (GDAL); a check of the declared CRS against the file's own longitude/latitude, down to datum offsets of a metre |
+| QC | Spikes (median-of-3 residual, Hampel), fourth-difference noise (with the rounding floor of the values), duplicates, gaps, sampling intervals, time reversals, GPS speed, missing GPS fixes at (0, 0), line identification and line/tie classification — flags only, nothing deleted |
+| Corrections | Diurnal (base station, observatory or a base column; explicit datum, no extrapolation); drift from base loops; lag (parallax); IGRF-14 main-field removal; tie-line levelling (4 methods including robust network adjustment; crossover and per-tie tables); microlevelling |
+| Gridding | Minimum curvature with tension, linear, cubic, IDW, nearest; automatic cell-size suggestion; blanking by distance to data; traverse lines only |
 | Transforms | ∂/∂x, ∂/∂y, vertical derivatives, THD, analytic signal, tilt, tilt-THD, theta map; upward and stabilised downward continuation; RTP (with pseudo-inclination option), RTE; Butterworth/Gaussian low-, high- and band-pass; directional filter; regional–residual (robust polynomial, continuation, wavelength) |
 | Analysis | Radially averaged power spectrum and spectral depth; grid differences; profiles; grid sampling |
 | Interpretation aids | Euler deconvolution; horizontal-gradient maxima (edge detection) |
@@ -79,7 +80,7 @@ A full walkthrough is in [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 magsurvey examples data
 magsurvey new proj --name "Airborne demo"
 magsurvey import proj data/airborne_lines.xyz --roles x=X,y=Y,field=MAG,elevation=Z --crs EPSG:32633 --kind anomaly --name air
-magsurvey run proj corrections.tie_line_levelling --input survey=air --param method=network_least_squares
+magsurvey run proj corrections.tie_line_levelling --input survey=air --param method=network_robust
 magsurvey run proj gridding.grid --input "survey=air | levelled" --param cell_size=50
 magsurvey report proj --pdf
 magsurvey ops                      # list every operation
@@ -111,12 +112,22 @@ node-registered with row 0 at the south. Details: [docs/theory/conventions.md](d
 
 ## Validation
 
-Validation covers 171 automated tests. Highlights from measured results:
+Validation covers 280 automated tests. Highlights from measured results:
 
 - Prism model vs Harmonica: agreement to 1e-14.
 - Vertical derivative, upward continuation and RTP vs analytical fields: errors below 1% of peak.
 - IGRF-14 vs ppigrf: within 0.0003 nT at model epochs.
 - The full raw-data correction chain recovers a known anomaly to the noise level.
+- Real data, USGS Santa Fe East helicopter survey: the raw line data were processed
+  end to end. The final grid matches the published USGS grid to a std of 3.3 nT
+  about a constant, with a correlation of 0.9996.
+- Real data, Geoscience Australia's Yathong survey (24 million records, 7.7 GB): read
+  in chunks, levelled with 29 957 crossovers, gridded and microlevelled. The
+  toolkit's levelling matches the contractor's to 0.03 nT per line, and the
+  levelled grids agree to 0.026 nT about a constant. The microlevellings differ
+  (0.43 nT std), as microlevellings by different methods do.
+
+![Santa Fe East: the toolkit's final grid, the USGS grid and their difference](docs/images/sfe_validation.png)
 
 See [docs/VALIDATION.md](docs/VALIDATION.md) for every test, tolerance and justification.
 

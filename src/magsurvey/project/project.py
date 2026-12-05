@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable
 
@@ -62,7 +63,31 @@ def _load_survey(root: Path, rel: str) -> SurveyDataset:
     p = root / rel
     md = json.loads(p.with_suffix(".json").read_text())
     roles = ColumnRoles.from_dict(md.pop("column_roles", {}))
-    return SurveyDataset(data=pd.read_parquet(p), roles=roles, meta=DatasetMeta.from_dict(md))
+    return SurveyDataset(data=_read_parquet(p), roles=roles, meta=DatasetMeta.from_dict(md))
+
+
+def _read_parquet(p: Path) -> pd.DataFrame:
+    """Read a dataset table. Arrow's buffers are released column by column as they
+    are converted (pandas >= 3), so loading needs about the table's size, not twice it."""
+    try:
+        return pd.read_parquet(p, to_pandas_kwargs={"self_destruct": True, "split_blocks": True})
+    except TypeError:  # pandas < 3 has no to_pandas_kwargs
+        return pd.read_parquet(p)
+
+
+#: Datasets loaded from disk are kept in memory up to about this many bytes; the
+#: least recently used are then dropped (and read again from disk when needed).
+#: A survey of 24 million records with a dozen columns is about 2.5 GB.
+CACHE_BYTES = 2_000_000_000
+
+
+def _nbytes(ds: Dataset) -> int:
+    try:
+        if isinstance(ds, GridDataset):
+            return int(ds.values.nbytes)
+        return int(ds.data.memory_usage(index=False, deep=False).sum())
+    except Exception:  # noqa: BLE001 - only used to bound the cache
+        return 0
 
 
 class Project:
@@ -71,7 +96,21 @@ class Project:
     def __init__(self, root: Path, data: dict[str, Any]):
         self.root = Path(root)
         self._data = data
-        self._cache: dict[str, Dataset] = {}
+        self._cache: OrderedDict[str, Dataset] = OrderedDict()
+        self.cache_bytes = CACHE_BYTES
+
+    def _remember(self, ds: Dataset) -> None:
+        """Keep ``ds`` in the cache, dropping the least recently used beyond ``cache_bytes``
+        (the dataset just added always stays)."""
+        self._cache[ds.id] = ds
+        self._cache.move_to_end(ds.id)
+        self._shrink()
+
+    def _shrink(self) -> None:
+        total = sum(_nbytes(d) for d in self._cache.values())
+        while total > self.cache_bytes and len(self._cache) > 1:
+            _, old = self._cache.popitem(last=False)
+            total -= _nbytes(old)
 
     # ------------------------------------------------------------------ creation
     @classmethod
@@ -152,12 +191,14 @@ class Project:
     # ------------------------------------------------------------------ datasets
     def get(self, dataset_id: str) -> Dataset:
         if dataset_id in self._cache:
+            self._cache.move_to_end(dataset_id)
+            self._shrink()
             return self._cache[dataset_id]
         e = self._data["datasets"].get(dataset_id)
         if e is None:
             raise ProjectError(f"Unknown dataset id {dataset_id}")
         ds: Dataset = load_grid_npz(self.root / e["path"]) if e["kind"] == "grid" else _load_survey(self.root, e["path"])
-        self._cache[dataset_id] = ds
+        self._remember(ds)
         return ds
 
     def find(self, name: str) -> Dataset:
@@ -182,7 +223,7 @@ class Project:
             "parents": list(prov.parents) if prov else [], "step_id": prov.step_id if prov else None,
             "created_utc": utc_now_iso(), "content_hash": ds.content_hash(),
         }
-        self._cache[ds.id] = ds
+        self._remember(ds)
         self.save()
         return ds.id
 
@@ -205,24 +246,43 @@ class Project:
         self.save()
 
     # ------------------------------------------------------------------ raw files
-    def store_raw_file(self, path: str | Path) -> str:
-        """Copy a file into raw/ (byte-identical). Returns the project-relative path."""
+    def store_raw_file(self, path: str | Path, companions: list[str | Path] | tuple = ()) -> str:
+        """Copy a file into raw/ (byte-identical). Returns the project-relative path.
+
+        ``companions`` are files that must sit next to it under the same name
+        stem to be read, such as the ``.dfn`` (and ``.met``/``.prj``/``.des``) of
+        an ASEG-GDF2 ``.dat``. They are copied with the same stem and recorded
+        with their own hashes.
+        """
         src = Path(path)
+        comps = [Path(c) for c in companions]
         digest = sha256_file(src)
+        comp_digests = [sha256_file(c) for c in comps]
+        raw = self.root / "raw"
         for rel, info in self._data["raw_files"].items():
-            if info["sha256"] == digest:
-                return rel
-        dest = self.root / "raw" / src.name
-        k = 1
-        while dest.exists():
-            dest = self.root / "raw" / f"{src.stem}_{k}{src.suffix}"
+            if info["sha256"] == digest and not info.get("companion_of"):
+                stored = self.root / rel
+                if all(stored.with_suffix(c.suffix).is_file()
+                       and sha256_file(stored.with_suffix(c.suffix)) == d for c, d in zip(comps, comp_digests)):
+                    return rel
+        stem, k = src.stem, 1
+        while any((raw / f"{stem}{s}").exists() for s in [src.suffix, *(c.suffix for c in comps)]):
+            stem = f"{src.stem}_{k}"
             k += 1
-        shutil.copy2(src, dest)
-        if sha256_file(dest) != digest:
-            raise ProjectError("Copy of raw file does not match the original hash")
-        rel = f"raw/{dest.name}"
-        self._data["raw_files"][rel] = {"sha256": digest, "original_path": str(src), "imported_utc": utc_now_iso(),
-                                        "bytes": dest.stat().st_size}
+        stored_rel = []
+        for f, d in [(src, digest), *zip(comps, comp_digests)]:
+            dest = raw / f"{stem}{f.suffix}"
+            shutil.copy2(f, dest)
+            if sha256_file(dest) != d:
+                raise ProjectError(f"Copy of raw file {f.name} does not match the original hash")
+            stored_rel.append((f"raw/{dest.name}", f, d, dest))
+        rel = stored_rel[0][0]
+        for r, f, d, dest in stored_rel:
+            entry = {"sha256": d, "original_path": str(f), "imported_utc": utc_now_iso(),
+                     "bytes": dest.stat().st_size}
+            if r != rel:
+                entry["companion_of"] = rel
+            self._data["raw_files"][r] = entry
         self.save()
         return rel
 
@@ -253,12 +313,32 @@ class Project:
         self.register_result(result, role="import" if name.startswith("io.import") else "derived")
         return result
 
+    def store_import_file(self, path: str | Path, fmt: str = "auto") -> str:
+        """Store a survey file for import. An ASEG-GDF2 ``.dat`` is stored together with
+        its ``.dfn`` (and ``.des``/``.met``/``.prj``), which it cannot be read without."""
+        from magsurvey.io import aseg_gdf
+        from magsurvey.io.tabular import resolve_format
+
+        if resolve_format(fmt, path) == "aseg_gdf2":
+            main = aseg_gdf.data_file(path)
+            comps = [q for suffix, q in sorted(aseg_gdf.sidecars(main).items()) if suffix != ".dat"]
+            return self.store_raw_file(main, comps)
+        return self.store_raw_file(path)
+
     def import_table(self, spec: ImportSpec | dict) -> OperationResult:
         spec = ImportSpec.from_dict(spec) if isinstance(spec, dict) else spec
-        rel = self.store_raw_file(spec.path)
+        rel = self.store_import_file(spec.path, spec.format)
         d = spec.to_dict()
         d["path"] = rel
         return self.run("io.import_table", params={"spec": json.dumps(d)})
+
+    def import_iaga2002(self, paths: str | Path | list[str | Path], time_zone: str = "UTC",
+                        f_source: str = "auto", name: str = "") -> OperationResult:
+        """Import IAGA-2002 observatory file(s) of one station as a base-station dataset."""
+        plist = [paths] if isinstance(paths, (str, Path)) else list(paths)
+        rels = [self.store_raw_file(p) for p in plist]
+        return self.run("io.import_iaga2002", params={"path": ";".join(rels), "time_zone": time_zone,
+                                                      "f_source": f_source, "name": name})
 
     def import_grid(self, path: str | Path, field_kind: str = "unknown", unit: str = "nT") -> OperationResult:
         rel = self.store_raw_file(path)
@@ -347,7 +427,7 @@ class Project:
                 d = json.loads(params["spec"])
                 src = raw_file_map.get(d["path"])
                 if src:
-                    d["path"] = self.store_raw_file(src)
+                    d["path"] = self.store_import_file(src, d.get("format", "auto"))
                 elif not (self.root / d["path"]).is_file():
                     raise ProjectError(f"Raw file {d['path']} missing; supply it via raw_file_map.")
                 params["spec"] = json.dumps(d)
@@ -355,6 +435,10 @@ class Project:
                 src = raw_file_map.get(params["path"])
                 if src:
                     params["path"] = self.store_raw_file(src)
+            elif st["operation"] == "io.import_iaga2002":
+                parts = [q.strip() for q in str(params["path"]).split(";") if q.strip()]
+                params["path"] = ";".join(self.store_raw_file(raw_file_map[q]) if q in raw_file_map else q
+                                          for q in parts)
             try:
                 inputs = {slot: id_map[old] for slot, old in st["inputs"].items()}
             except KeyError as exc:

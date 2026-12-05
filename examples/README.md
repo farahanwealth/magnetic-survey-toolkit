@@ -29,6 +29,17 @@ physical model of the solar-quiet variation.
 - `docs/USER_GUIDE.md` — the same workflow in the GUI and CLI, plus the airborne
   levelling exercise.
 
+## Real-data examples
+
+- `usgs_santa_fe_east/` — scripts that process the raw line data of a USGS
+  helicopter survey end to end and compare every stage with the published
+  channels and grid. The data are public domain but not included: the folder's
+  README says where to download them.
+- `ga_yathong/` — scripts that import a Geoscience Australia survey of 24 million
+  records (7.7 GB, ASEG-GDF2), level, grid and microlevel it, and compare each stage
+  with the contractor's channels, including which main-field model it used. The
+  data are not included: the folder's README says how to request them.
+
 ## Real data
 
 Public magnetic data are available from national geological surveys, for example

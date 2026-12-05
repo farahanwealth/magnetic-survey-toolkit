@@ -169,7 +169,7 @@ def _survey_suggestions(project, ds: SurveyDataset) -> list[Suggestion]:
                                 priority="optional", inputs=inp))
 
     if kind is FieldKind.TOTAL_FIELD:
-        if Corrections.DIURNAL not in m.corrections:
+        if not any(c in m.corrections for c in Corrections.TIME_VARIATION):
             bases = _base_stations(project, ds.id) if ds.has("time") else []
             if bases:
                 s.append(Suggestion("Correct for diurnal variation", "A base-station dataset is in the project; "

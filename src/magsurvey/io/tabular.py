@@ -37,6 +37,7 @@ from magsurvey.core.dataset import (
 )
 from magsurvey.core.errors import ImportFormatError, MetadataError, ParameterError
 from magsurvey.core.units import field_unit_factor, normalise_unit_name
+from magsurvey.io import aseg_gdf
 from magsurvey.io import crs as crsmod
 from magsurvey.io.sniff import COMMENT_PREFIXES, LINE_TAG_RE, decode_bytes, sniff_text
 
@@ -45,6 +46,8 @@ SUSPECT_SENTINELS = (-9999.0, -99999.0, 99999.0, 9999.0, -999.0, 1e30, -1e30, 1e
                      -9999.99, 99999.99, -99999.99)
 NUMERIC_ROLES = ("x", "y", "lon", "lat", "field", "elevation")
 TIME_KINDS = ("auto", "datetime", "time_of_day", "seconds_of_day", "decimal_hours", "none")
+#: File layouts the importer reads. "auto" picks ASEG-GDF2 when a .dat/.dfn pair exists.
+FORMATS = ("auto", "delimited", "aseg_gdf2")
 
 
 @dataclass
@@ -70,6 +73,11 @@ class ImportSpec:
     name: str | None = None
     survey: dict[str, Any] = field(default_factory=dict)
     description: str = ""
+    format: str = "auto"  # auto | delimited | aseg_gdf2
+    #: Columns to import (None = all). Columns given a role, and the date column,
+    #: are always imported. For ASEG-GDF2 the others are not even read, which
+    #: saves time and memory on large files.
+    columns: list[str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -102,6 +110,12 @@ class ImportReport:
     notes: list[str] = field(default_factory=list)
     #: Declarations contradicted by the data (e.g. "absolute total field" with values near 0 nT).
     declaration_conflicts: list[str] = field(default_factory=list)
+    #: x/y compared with longitude/latitude in the declared CRS (see crs.xy_lonlat_check), or None.
+    crs_check: dict[str, Any] | None = None
+    #: Only the head of the file was read (a quick check of a large file, ``max_bytes``).
+    sampled: bool = False
+    bytes_read: int | None = None
+    file_bytes: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -202,7 +216,9 @@ def parse_times(
 
     def base_dates() -> pd.Series:
         if dates is not None:
-            d = pd.to_datetime(dates.astype("string"), errors="coerce")
+            d = _numeric_dates(dates)
+            if d is None:
+                d = pd.to_datetime(dates.astype("string"), errors="coerce")
             if d.isna().any():
                 notes.append(f"{int(d.isna().sum())} unparseable date value(s) -> NaT.")
             return d.dt.normalize()
@@ -266,14 +282,37 @@ def parse_times(
 # ---------------------------------------------------------------------------
 
 
+def _numeric_dates(dates: pd.Series) -> pd.Series | None:
+    """Dates held as whole numbers (20230522, as an ASEG-GDF2 I8 field is read)
+    -> datetime64, parsed once per distinct value; None if not such numbers."""
+    if not (pd.api.types.is_float_dtype(dates.dtype) or pd.api.types.is_integer_dtype(dates.dtype)):
+        return None
+    v = dates.to_numpy(float)
+    ok = np.isfinite(v)
+    if not ok.any() or np.any(np.mod(v[ok], 1) != 0):
+        return None
+    cat = dates.astype("category")
+    labels = [str(int(c)) for c in cat.cat.categories]
+    parsed = pd.to_datetime(pd.Index(labels), errors="coerce").to_numpy()
+    codes = cat.cat.codes.to_numpy()
+    out = np.full(len(codes), np.datetime64("NaT", "ns"), dtype="datetime64[ns]")
+    out[codes >= 0] = parsed[codes[codes >= 0]]
+    return pd.Series(out, index=dates.index)
+
+
 def _convert_numeric(series: pd.Series, line_numbers: np.ndarray, nodata: set[str],
                      nodata_numbers: tuple[float, ...] = ()):
     """Convert to float. Text tokens in ``nodata`` and values numerically equal to
     any of ``nodata_numbers`` (so '500' matches '500.000') become NaN."""
-    s = series.astype("string").str.strip()
-    is_nodata = s.isna() | s.isin(nodata)
-    num = pd.to_numeric(s.where(~is_nodata), errors="coerce")
-    bad = num.isna() & ~is_nodata
+    if pd.api.types.is_float_dtype(series.dtype) or pd.api.types.is_integer_dtype(series.dtype):
+        num = series.astype(float)  # already numbers (e.g. read from an ASEG-GDF2 file)
+        is_nodata = num.isna()
+        bad = pd.Series(np.zeros(len(num), dtype=bool), index=num.index)
+    else:
+        s = series.astype("string").str.strip()
+        is_nodata = s.isna() | s.isin(nodata)
+        num = pd.to_numeric(s.where(~is_nodata), errors="coerce")
+        bad = num.isna() & ~is_nodata
     if nodata_numbers:
         hit = np.zeros(len(num), dtype=bool)
         vals = num.to_numpy(float)
@@ -282,6 +321,24 @@ def _convert_numeric(series: pd.Series, line_numbers: np.ndarray, nodata: set[st
         num = num.mask(hit)
         is_nodata = is_nodata | pd.Series(hit, index=num.index)
     return num.astype(float), bad.to_numpy(), int(is_nodata.sum())
+
+
+def count_duplicate_rows(df: pd.DataFrame, key: list[str] | None = None) -> int:
+    """Rows identical to an earlier row (as ``df.duplicated().sum()``).
+
+    Rows are hashed first, on the ``key`` columns if given (rows identical in
+    every column are identical in those), and only rows whose hash repeats are
+    compared in full. The count is exact without comparing every column of
+    millions of rows.
+    """
+    if df.empty or not len(df.columns):
+        return 0
+    cols = [c for c in (key or []) if c in df.columns] or list(df.columns)
+    h = pd.util.hash_pandas_object(df[cols], index=False).to_numpy()
+    candidates = pd.Series(h).duplicated(keep=False).to_numpy()
+    if not candidates.any():
+        return 0
+    return int(df.loc[candidates].duplicated().sum())
 
 
 def repeated_extreme(values: np.ndarray, min_fraction: float = 0.005) -> tuple[float, int] | None:
@@ -293,6 +350,9 @@ def repeated_extreme(values: np.ndarray, min_fraction: float = 0.005) -> tuple[f
     v = v[np.isfinite(v)]
     if v.size < 50:
         return None
+    need = max(10, min_fraction * v.size)
+    if np.sum(v == v.min()) < need and np.sum(v == v.max()) < need:
+        return None  # neither extreme repeats enough (spares sorting large columns)
     uniq, counts = np.unique(v, return_counts=True)
     if uniq.size < 20:
         return None
@@ -304,14 +364,95 @@ def repeated_extreme(values: np.ndarray, min_fraction: float = 0.005) -> tuple[f
     return None
 
 
-def read_table(spec: ImportSpec | dict[str, Any]) -> tuple[SurveyDataset, ImportReport]:
-    """Import a delimited text survey file according to ``spec``."""
-    if isinstance(spec, dict):
-        spec = ImportSpec.from_dict(spec)
-    path = Path(spec.path)
-    if not path.is_file():
-        raise ImportFormatError(f"File not found: {path}")
-    raw = path.read_bytes()
+def resolve_format(fmt: str, path: str | Path) -> str:
+    """``auto`` -> ``aseg_gdf2`` when a matching ``.dfn``/``.dat`` pair exists, else ``delimited``."""
+    if fmt not in FORMATS:
+        raise ParameterError(f"Unknown file format {fmt!r}; use one of {FORMATS}")
+    if fmt == "auto":
+        return "aseg_gdf2" if aseg_gdf.is_aseg_gdf(path) else "delimited"
+    return fmt
+
+
+def _tokenise_gdf(path: Path, spec: ImportSpec, progress=None, max_bytes: int | None = None):
+    """Read an ASEG-GDF2 ``.dat`` using its ``.dfn``.
+
+    Numeric fields are converted while the file is read (chunk by chunk, see
+    :func:`aseg_gdf.read_dat_file`); text fields stay strings. Returns the frame,
+    the .dat line numbers, the report, the metadata extras, and for each numeric
+    column (missing count, non-numeric info or None).
+    """
+    dat = aseg_gdf.data_file(path)
+    dfn = aseg_gdf.find_dfn(dat)
+    if dfn is None:
+        raise ImportFormatError(f"No .dfn definition file found next to {dat.name}. ASEG-GDF2 records cannot be "
+                                "read without it.")
+    dfn_raw = dfn.read_bytes()
+    defn = aseg_gdf.parse_dfn(decode_bytes(dfn_raw)[0], str(dfn))
+    file_names = aseg_gdf.column_names(defn)
+    rename: dict[str, str] = {}
+    if spec.column_names:
+        if len(spec.column_names) != len(file_names):
+            raise ParameterError(f"column_names has {len(spec.column_names)} names; the .dfn defines "
+                                 f"{len(file_names)} columns: {file_names}")
+        rename = dict(zip(file_names, spec.column_names))
+    read_cols = None
+    if spec.columns is not None:
+        final = [rename.get(c, c) for c in file_names]
+        needed = set(spec.columns) | {c for c in (spec.roles or {}).values() if c}
+        if spec.date_column:
+            needed.add(spec.date_column)
+        unknown = sorted(needed - set(final))
+        if unknown:
+            raise ParameterError(f"Column(s) {unknown} are not in the file; its columns are {final}.")
+        read_cols = [c for c in file_names if rename.get(c, c) in needed]
+    nodata = frozenset(DEFAULT_NODATA_TOKENS) | {str(v).strip() for v in spec.nodata_values}
+    read = aseg_gdf.read_dat_file(dat, defn, columns=read_cols, nodata_tokens=nodata, progress=progress,
+                                  max_bytes=max_bytes)
+    report = ImportReport(path=str(dat), sha256=read.sha256, encoding=read.encoding,
+                          delimiter=read.mode, header_line=None)
+    report.sampled, report.bytes_read, report.file_bytes = read.sampled, read.bytes_read, dat.stat().st_size
+    report.n_lines_total = read.n_lines_total
+    report.n_comment_lines = read.n_comment_lines
+    report.n_malformed = read.n_malformed
+    report.malformed = read.malformed
+    report.notes.append(f"ASEG-GDF2 file set: records in {dat.name}, field definitions in {dfn.name} "
+                        f"({len(defn.fields)} fields).")
+    report.notes.extend(defn.notes)
+    report.notes.extend(read.notes)
+    report.warnings.extend(read.warnings)
+    hint = aseg_gdf.crs_hint(dat, defn)
+    if hint:
+        report.notes.append(hint["message"])
+        report.warnings.extend(hint.get("conflicts", []))
+    else:
+        report.notes.append("No PROJ record in the file set: under the ASEG-GDF2 standard the coordinate system is "
+                            "then unknown. Declare it from the survey documentation.")
+    df = read.frame
+    info = dict(read.column_info)
+    if rename:
+        df = df.rename(columns=rename)
+        info = {rename[k]: v for k, v in info.items()}
+    converted = {rename.get(c, c): (n, read.non_numeric.get(c)) for c, n in read.missing.items()}
+    extra = {"format": "ASEG-GDF2", "source_dfn": dfn.name,
+             "source_dfn_sha256": hashlib.sha256(dfn_raw).hexdigest(),
+             "gdf_columns": info, "gdf_crs_hint": hint}
+    return df, df["_source_line"].to_numpy(np.int64), report, extra, converted
+
+
+def _tokenise_delimited(path: Path, spec: ImportSpec,
+                        max_bytes: int | None = None) -> tuple[pd.DataFrame, np.ndarray, ImportReport]:
+    """Split a delimited text file into string columns (malformed records excluded and reported).
+
+    With ``max_bytes`` only the head of a larger file is read (whole lines).
+    """
+    size = path.stat().st_size
+    sampled = max_bytes is not None and size > max_bytes
+    if sampled:
+        with open(path, "rb") as fh:
+            raw = fh.read(max_bytes)
+        raw = raw[: raw.rfind(bytes([10])) + 1] or raw
+    else:
+        raw = path.read_bytes()
     text, encoding = decode_bytes(raw)
     sniff = sniff_text(text, str(path), encoding)
 
@@ -319,9 +460,14 @@ def read_table(spec: ImportSpec | dict[str, Any]) -> tuple[SurveyDataset, Import
     if delimiter == "\\t":
         delimiter = "\t"
     header_line = sniff.header_line if spec.header_line == "auto" else spec.header_line
-    report = ImportReport(path=str(path), sha256=hashlib.sha256(raw).hexdigest(), encoding=encoding,
-                          delimiter=delimiter, header_line=header_line)
-    report.notes.extend(sniff.notes)
+    report = ImportReport(path=str(path), sha256="" if sampled else hashlib.sha256(raw).hexdigest(),
+                          encoding=encoding, delimiter=delimiter, header_line=header_line,
+                          sampled=sampled, bytes_read=len(raw), file_bytes=size)
+    # The sniffer's role suggestions were advice for the dialog; the spec now gives
+    # the roles. Its header notes apply only if its header and names are used.
+    header_from_sniff = spec.header_line == "auto" and not spec.column_names
+    report.notes.extend(n for n in sniff.notes
+                        if n not in sniff.role_notes and (header_from_sniff or n not in sniff.header_notes))
 
     lines = text.splitlines()
     report.n_lines_total = len(lines)
@@ -393,6 +539,38 @@ def read_table(spec: ImportSpec | dict[str, Any]) -> tuple[SurveyDataset, Import
         tag_col = "line" if "line" not in df.columns else "line_tag"
         df[tag_col] = tl.to_numpy()
         df["line_type"] = tt.replace({"trend": "line"}).to_numpy()
+    return df, line_numbers, report
+
+
+def read_table(spec: ImportSpec | dict[str, Any], progress=None,
+               max_bytes: int | None = None) -> tuple[SurveyDataset, ImportReport]:
+    """Import a survey file (delimited text or ASEG-GDF2) according to ``spec``.
+
+    ``progress(fraction, message)``, if given, is called while a large ASEG-GDF2
+    file is read and before the checks that follow. ``max_bytes`` reads only
+    about that much of a larger file, for a quick check (``report.sampled``);
+    an import reads the whole file.
+    """
+    if isinstance(spec, dict):
+        spec = ImportSpec.from_dict(spec)
+    path = Path(spec.path)
+    if not path.is_file():
+        raise ImportFormatError(f"File not found: {path}")
+    fmt = resolve_format(spec.format, path)
+    gdf_extra: dict[str, Any] = {}
+    converted: dict[str, tuple[int, dict[str, Any] | None]] = {}
+    if fmt == "aseg_gdf2":
+        reading = (lambda f, m: progress(0.85 * f, m)) if progress else None
+        df, line_numbers, report, gdf_extra, converted = _tokenise_gdf(path, spec, reading, max_bytes)
+    else:
+        df, line_numbers, report = _tokenise_delimited(path, spec, max_bytes)
+    if report.sampled:
+        report.notes.insert(0, f"Quick check: only the first {len(df):,} records were read "
+                               f"({report.bytes_read / 1e6:,.0f} MB of {report.file_bytes / 1e6:,.0f} MB). The whole "
+                               "file is read and checked when it is imported.")
+    if progress:
+        progress(0.86, f"Checking {len(df):,} records")
+    columns = [c for c in df.columns if c != "_source_line"]
     report.n_records = len(df)
     if report.n_records == 0:
         raise ImportFormatError("No valid data records were found in the file.")
@@ -406,6 +584,17 @@ def read_table(spec: ImportSpec | dict[str, Any]) -> tuple[SurveyDataset, Import
     for role, col in roles_d.items():
         if col is not None and col not in df.columns:
             raise ParameterError(f"Column '{col}' mapped to role '{role}' is not in the file: {columns}")
+    if spec.columns is not None and fmt != "aseg_gdf2":  # (ASEG-GDF2 columns were chosen while reading)
+        keep = set(spec.columns) | {c for c in roles_d.values() if c} | {spec.date_column, "_source_line"}
+        unknown = sorted(set(spec.columns) - set(df.columns))
+        if unknown:
+            raise ParameterError(f"Column(s) {unknown} are not in the file; its columns are {columns}.")
+        dropped = [c for c in df.columns if c not in keep]
+        if dropped:
+            df = df.drop(columns=dropped)
+            report.notes.append(f"{len(columns) - len(dropped)} of the {len(columns)} columns were imported (chosen "
+                                f"at import); not imported: {', '.join(dropped)}.")
+            columns = [c for c in df.columns if c != "_source_line"]
 
     nodata = set(DEFAULT_NODATA_TOKENS) | {str(v).strip() for v in spec.nodata_values}
     nodata_numbers = []
@@ -420,19 +609,28 @@ def read_table(spec: ImportSpec | dict[str, Any]) -> tuple[SurveyDataset, Import
     for col in df.columns:
         if col in exclude:
             continue
-        num, bad, n_missing = _convert_numeric(df[col], line_numbers, nodata, tuple(nodata_numbers))
-        if col in numeric_cols or bad.mean() < 0.05:
+        if col in converted:  # an ASEG-GDF2 numeric field, converted while the file was read
+            n_missing, bad_info = converted[col]
+            num, _, n_extra = _convert_numeric(df[col], line_numbers, nodata, tuple(nodata_numbers))
+            n_missing += n_extra - int(df[col].isna().sum())  # values that match a declared no-data number
+            bad = None
+        else:
+            num, bad, n_missing = _convert_numeric(df[col], line_numbers, nodata, tuple(nodata_numbers))
+            bad_info = ({"count": int(bad.sum()), "first_lines": [int(v) for v in line_numbers[bad][:10]]}
+                        if bad.any() else None)
+        if col in numeric_cols or bad is None or bad.mean() < 0.05:
             df[col] = num
             report.missing_by_column[col] = int(n_missing)
-            if bad.any():
-                report.non_numeric[col] = {"count": int(bad.sum()),
-                                           "first_lines": [int(v) for v in line_numbers[bad][:10]]}
+            if bad_info:
+                report.non_numeric[col] = bad_info
             vals = num.to_numpy()
             sentinels = {}
+            lo, hi = (np.fmin.reduce(vals), np.fmax.reduce(vals)) if vals.size else (np.nan, np.nan)
             for sv in SUSPECT_SENTINELS:
-                n = int(np.sum(vals == sv))
-                if n:
-                    sentinels[repr(sv)] = n
+                if lo <= sv <= hi:  # (only values inside the column's range can occur in it)
+                    n = int(np.sum(vals == sv))
+                    if n:
+                        sentinels[repr(sv)] = n
             rep_ext = repeated_extreme(vals)
             if rep_ext and repr(rep_ext[0]) not in sentinels:
                 sentinels[repr(rep_ext[0])] = rep_ext[1]
@@ -456,6 +654,22 @@ def read_table(spec: ImportSpec | dict[str, Any]) -> tuple[SurveyDataset, Import
                                 f"(x{factor:g}) into new column '{new}'.")
     else:
         report.warnings.append("No magnetic field column mapped.")
+    if gdf_extra and field_col:
+        dfn_unit = (gdf_extra["gdf_columns"].get(field_col) or {}).get("unit")
+        if dfn_unit:
+            key = normalise_unit_name(dfn_unit)
+            key = {"gammas": "gamma", "nanoteslas": "nanotesla"}.get(key, key)
+            try:
+                same = field_unit_factor(key) == field_unit_factor(spec.field_unit)
+            except ParameterError:
+                same = None
+            if same is False:
+                report.warnings.append(f"The .dfn gives the unit of '{field_col}' as '{dfn_unit}', but the import "
+                                       f"declares '{spec.field_unit}'. Check which is right.")
+            elif same is None:
+                report.warnings.append(f"The .dfn gives the unit of '{field_col}' as '{dfn_unit}', which is not a "
+                                       f"magnetic field unit the toolkit knows; the import declares "
+                                       f"'{spec.field_unit}'.")
     elev_col = roles_d.get("elevation")
     if elev_col and normalise_unit_name(spec.elevation_unit) in ("ft", "foot", "feet"):
         new = f"{elev_col}_m"
@@ -498,7 +712,7 @@ def read_table(spec: ImportSpec | dict[str, Any]) -> tuple[SurveyDataset, Import
         if crs_obj is not None and crs_obj.is_geographic:
             roles_d.setdefault("lon", roles_d["x"])
             roles_d.setdefault("lat", roles_d["y"])
-        report.duplicate_coordinates = int(pd.DataFrame({"x": x, "y": y}).dropna().duplicated().sum())
+        report.duplicate_coordinates = count_duplicate_rows(pd.DataFrame({"x": x, "y": y}, copy=False).dropna())
         from magsurvey.gridding.lattice import looks_like_grid_export, regular_lattice
 
         lat = regular_lattice(x, y) if len(x) >= 50 else None
@@ -516,6 +730,14 @@ def read_table(spec: ImportSpec | dict[str, Any]) -> tuple[SurveyDataset, Import
         report.warnings.append("No coordinate columns mapped (x/y or lon/lat).")
     if roles_d.get("lon") and roles_d.get("lat"):
         report.warnings.extend(crsmod.validate_lonlat(df[roles_d["lon"]], df[roles_d["lat"]]))
+        if roles_d.get("x") and roles_d.get("y") and crs_obj is not None and not crs_obj.is_geographic:
+            chk = crsmod.xy_lonlat_check(df[roles_d["x"]], df[roles_d["y"]], df[roles_d["lon"]],
+                                         df[roles_d["lat"]], crs_obj)
+            if chk:
+                report.crs_check = chk
+                (report.notes if chk["verdict"] == "agree" else report.warnings).append(chk["message"])
+                if chk["verdict"] == "wrong":  # the declared CRS is contradicted by the file's own lon/lat
+                    report.declaration_conflicts.append(chk["message"])
         if not (roles_d.get("x") and roles_d.get("y")) or crs_obj is not None and crs_obj.is_geographic:
             from magsurvey.gridding.lattice import GRID_EXPORT_MIN_FILL, regular_lattice
 
@@ -532,7 +754,10 @@ def read_table(spec: ImportSpec | dict[str, Any]) -> tuple[SurveyDataset, Import
                     f"{km:.3g} km (the node spacing).")
 
     data_cols = [c for c in df.columns if c != "_source_line"]
-    report.duplicate_rows = int(df[data_cols].duplicated().sum())
+    report.duplicate_rows = count_duplicate_rows(
+        df[data_cols], key=[roles_d[r] for r in ("x", "y", "lon", "lat", "field") if roles_d.get(r)])
+    if progress:
+        progress(0.97, "Checks done")
 
     try:
         kind = FieldKind(spec.field_kind)
@@ -565,7 +790,8 @@ def read_table(spec: ImportSpec | dict[str, Any]) -> tuple[SurveyDataset, Import
         time_zone=spec.time_zone if time_col else None,
         survey=dict(spec.survey or {}),
         provenance=prov,
-        extra={"source_file": path.name, "source_sha256": report.sha256, "import_report": report.to_dict()},
+        extra={"source_file": Path(report.path).name, "source_sha256": report.sha256,
+               "import_report": report.to_dict(), **gdf_extra},
     )
     return SurveyDataset(data=df.reset_index(drop=True), roles=roles, meta=meta), report
 

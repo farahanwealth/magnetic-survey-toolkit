@@ -127,7 +127,7 @@ def _import_table(*, ctx, spec):
 
     d = json.loads(spec) if isinstance(spec, str) else dict(spec)
     d["path"] = ctx.resolve_path(d["path"])
-    ds, report = read_table(ImportSpec.from_dict(d))
+    ds, report = read_table(ImportSpec.from_dict(d), progress=ctx.progress)
     report.path = json.loads(spec)["path"] if isinstance(spec, str) else spec["path"]
     for w in report.warnings:
         ctx.warn(w)
@@ -157,6 +157,43 @@ def _import_grid(*, ctx, path, field_kind, unit):
         ctx.warn(n)
     g = GridDataset(values=g.values, x0=g.x0, y0=g.y0, dx=g.dx, dy=g.dy, meta=replace(g.meta, provenance=ctx.provenance))
     return OperationOutput([g], report={"notes": notes, **g.summary()})
+
+
+@operation(
+    "io.import_iaga2002", title="Import observatory data (IAGA-2002)", category="Data",
+    params=(
+        Param("path", "str", None, label="File(s)",
+              help="IAGA-2002 file(s) of ONE observatory; separate several daily files with ';'."),
+        Param("time_zone", "str", "UTC",
+              help="Time zone of the file's times. INTERMAGNET observatories use UTC; change it only for a "
+                   "station documented to log local time."),
+        Param("f_source", "choice", "auto", choices=("auto", "scalar", "vector"), label="Total field from",
+              help="auto: the scalar F column (or F = F(v) - G); otherwise F from the vector components. "
+                   "'vector' forces F from X, Y, Z (or H, Z), which is not absolute for variation data."),
+        Param("name", "str", "", help="Dataset name (empty = station code, date and data type)."),
+    ),
+    description="""
+Reads geomagnetic observatory data in the IAGA-2002 exchange format (the format
+served by INTERMAGNET, the USGS and BGS web services) into a base-station
+dataset: UTC times and the total field F, for diurnal correction. 99999
+(missing) and 88888 (not observed) become no-data and are counted. The station
+name, code, location and data type (variation, provisional, quasi-definitive,
+definitive) are kept with the dataset; variation data and vector-derived F are
+reported as such.
+""",
+    references=("IAGA2002", "INTERMAGNET2026"),
+)
+def _import_iaga2002(*, ctx, path, time_zone, f_source, name):
+    from magsurvey.io.iaga2002 import read_iaga2002
+
+    paths = [ctx.resolve_path(p.strip()) for p in str(path).split(";") if p.strip()]
+    ds, rep = read_iaga2002(paths, time_zone=time_zone or "UTC", f_source=f_source, name=name or None)
+    for w in rep.warnings:
+        ctx.warn(w)
+    if rep.n_malformed:
+        ctx.warn(f"{rep.n_malformed} malformed record(s) excluded (see the report).")
+    meta = replace(ds.meta, provenance=ctx.provenance)
+    return OperationOutput([SurveyDataset(ds.data, ds.roles, meta)], report=rep.to_dict())
 
 
 @operation(
@@ -396,16 +433,16 @@ Removes time variations of the external field recorded by a base-station
 magnetometer: T_corr = T_obs − (B(t) − B0), with B(t) linearly interpolated to
 the survey times. Readings outside base coverage or in long base gaps are NOT
 corrected (no extrapolation) and are flagged. Assumes the variation is the same at
-the survey and base (questionable at > ~100 km distance, near the equatorial
-electrojet, in auroral zones and during storms).
+the survey and base: the agreement weakens with distance, and fails near the
+equatorial electrojet, in auroral zones and during storms. For an observatory base
+(IAGA-2002 import) the distance to the survey is reported.
 """,
     references=("Luyendyk1997", "Reeves2005"),
 )
 def _diurnal(*, ctx, survey, base, datum, datum_value, max_gap_s, smoothing_s, confirm_same_clock):
     from magsurvey.corrections.diurnal import diurnal_correction, times_to_seconds
 
-    if Corrections.DIURNAL in survey.meta.corrections:
-        raise PreconditionError(f"'{survey.name}' has already been diurnally corrected.")
+    _refuse_time_variation(survey)
     for ds, label in ((survey, "survey"), (base, "base station")):
         if not ds.has("time"):
             raise MetadataError(f"The {label} dataset has no time column mapped.")
@@ -430,6 +467,10 @@ def _diurnal(*, ctx, survey, base, datum, datum_value, max_gap_s, smoothing_s, c
     if res.report["base_range_in_span_nT"] > 200:
         ctx.warn("Base-station range exceeds 200 nT during the survey: possible magnetic storm; spatial "
                  "uniformity of the variation is doubtful.")
+    dist = _base_distance_km(survey, base, ctx)
+    if dist is not None:
+        res.report["base_distance_km"] = dist
+        res.report["base_station"] = base.meta.survey.get("observatory_code") or base.name
     df = survey.data.copy()
     fcol = survey.column_name("field")
     df["diurnal_base_nT"] = res.base_interpolated
@@ -440,6 +481,239 @@ def _diurnal(*, ctx, survey, base, datum, datum_value, max_gap_s, smoothing_s, c
                         provenance=ctx.provenance, corrections=survey.meta.corrections + (Corrections.DIURNAL,),
                         quantity=(survey.meta.quantity or survey.meta.field_kind.description) + " (diurnally corrected)")
     return OperationOutput([out], report=res.report)
+
+
+def _base_distance_km(survey, base, ctx) -> float | None:
+    """Distance from an observatory base (IAGA-2002 metadata) to the survey's median position."""
+    sv = base.meta.survey or {}
+    blat, blon = sv.get("station_latitude"), sv.get("station_longitude")
+    if blat is None or blon is None:
+        return None
+    try:
+        lon, lat = _positions_lonlat(survey, ctx)
+    except Exception:  # noqa: BLE001 - no CRS: the distance is simply not reported
+        return None
+    ok = np.isfinite(lon) & np.isfinite(lat)
+    if not ok.any():
+        return None
+    from pyproj import Geod
+
+    _, _, d = Geod(ellps="WGS84").inv(float(blon), float(blat), float(np.median(lon[ok])), float(np.median(lat[ok])))
+    return float(d) / 1000.0
+
+
+def _refuse_time_variation(survey) -> None:
+    done = [c for c in Corrections.TIME_VARIATION if c in survey.meta.corrections]
+    if done:
+        raise PreconditionError(f"'{survey.name}' has already been corrected for time variation ({', '.join(done)}). "
+                                "Correcting again would subtract the variation twice.")
+
+
+@operation(
+    "corrections.diurnal_column", title="Diurnal correction (base values in a column)", category="Corrections",
+    inputs=(SURVEY,),
+    params=(
+        Param("base_column", "column", None, label="Base-station column",
+              help="Column holding the base-station reading already matched to each record (contractor files "
+                   "often carry one, e.g. 'bmagf', 'BASEMAG', 'DIURNAL')."),
+        Param("datum", "choice", "median", choices=("median", "mean", "first", "value"),
+              help="Base datum B0 in T_corr = T_obs - (B - B0)."),
+        Param("datum_value", "float", None, allow_none=True, unit="nT", help="B0 when datum = 'value'."),
+    ),
+    description="""
+Diurnal correction when the base-station reading has already been merged into
+the survey file, one value per record: T_corr = T_obs − (B − B0). No time
+matching is needed because the merge was done when the file was made (check its
+documentation for how). Records without a base value are NOT corrected and are
+flagged.
+""",
+    references=("Luyendyk1997", "Reeves2005"),
+)
+def _diurnal_column(*, ctx, survey, base_column, datum, datum_value):
+    _refuse_time_variation(survey)
+    if not survey.has("field"):
+        raise MetadataError("The survey has no field column mapped.")
+    if base_column not in survey.data.columns:
+        raise ParameterError(f"Column '{base_column}' is not in '{survey.name}'.")
+    if base_column == survey.column_name("field"):
+        raise ParameterError("The base-station column cannot be the survey's own field column.")
+    b = pd.to_numeric(survey.data[base_column], errors="coerce").to_numpy(float)
+    ok = np.isfinite(b)
+    if ok.sum() < 1:
+        raise PreconditionError(f"Column '{base_column}' has no numeric values.")
+    if datum == "median":
+        b0 = float(np.median(b[ok]))
+    elif datum == "mean":
+        b0 = float(np.mean(b[ok]))
+    elif datum == "first":
+        b0 = float(b[ok][0])
+    else:
+        if datum_value is None:
+            raise MetadataError("datum = 'value' needs datum_value.")
+        b0 = float(datum_value)
+    med = float(np.median(b[ok]))
+    if not 15000 <= abs(med) <= 75000:
+        ctx.warn(f"The median of '{base_column}' is {med:.4g} nT, not in the range of Earth's total field; check "
+                 "that it holds base-station total-field readings in nT.")
+    corr = b - b0
+    f = survey.field_values()
+    df = survey.data.copy()
+    fcol = survey.column_name("field")
+    df["diurnal_correction_nT"] = corr
+    df[f"{fcol}_dc"] = f - corr
+    df["qc_diurnal_uncorrected"] = ~ok
+    if (~ok).any():
+        ctx.warn(f"{int((~ok).sum())} record(s) have no base value and were not corrected (no-data in the "
+                 "corrected column, flagged).")
+    span = float(np.ptp(b[ok]))
+    if span > 200:
+        ctx.warn(f"The base readings vary by {span:.0f} nT: possible magnetic storm; check that the variation was "
+                 "the same at the base and over the survey.")
+    out = survey.derive(data=df, roles=survey.roles.with_(field=f"{fcol}_dc"), name=f"{survey.name} | diurnal",
+                        provenance=ctx.provenance, corrections=survey.meta.corrections + (Corrections.DIURNAL,),
+                        quantity=(survey.meta.quantity or survey.meta.field_kind.description) + " (diurnally corrected)")
+    rep = {"base_column": base_column, "datum_mode": datum, "datum_nT": b0, "base_range_nT": span,
+           "not_corrected": int((~ok).sum()), "correction_min_nT": float(np.nanmin(corr)),
+           "correction_max_nT": float(np.nanmax(corr))}
+    return OperationOutput([out], report=rep)
+
+
+@operation(
+    "corrections.loop_drift", title="Drift correction from base re-occupations (loops)", category="Corrections",
+    inputs=(SURVEY,),
+    params=(
+        Param("base_value", "str", "BASE", label="Base station identifier",
+              help="Value that marks a base-station reading in the base column (e.g. BASE, 0, 100)."),
+        Param("base_column", "column", None, allow_none=True, label="Base column",
+              help="Column holding station identifiers (empty = the column mapped as 'station')."),
+        Param("datum", "choice", "first", choices=("first", "value"),
+              help="first: corrected values are relative to the first base reading; value: to datum_value."),
+        Param("datum_value", "float", None, allow_none=True, unit="nT", help="B0 when datum = 'value'."),
+    ),
+    description="""
+For ground surveys that control time variation by returning to a base station
+(loops) instead of running a recording base. The change of the base reading
+between visits (diurnal variation plus instrument drift) is assumed linear in
+time, interpolated to every reading and subtracted: T_corr = T_obs − (B(t) − B0).
+Readings before the first or after the last base visit are not corrected and are
+flagged. Base readings stay in the dataset, flagged. A table of loops gives each
+loop's duration, change and drift rate.
+""",
+    references=("Telford1990", "MilsomEriksen2011"),
+)
+def _loop_drift(*, ctx, survey, base_value, base_column, datum, datum_value):
+    from magsurvey.corrections.diurnal import times_to_seconds
+    from magsurvey.corrections.drift import loop_drift_correction, match_base
+
+    if Corrections.LOOP_DRIFT in survey.meta.corrections:
+        raise PreconditionError(f"'{survey.name}' has already been loop-corrected.")
+    if Corrections.DIURNAL in survey.meta.corrections:
+        ctx.warn("A diurnal correction is already recorded: the loop correction will remove only what still "
+                 "changes at the base (e.g. instrument drift). Use one method for the diurnal variation, not both.")
+    col = base_column or survey.roles.station
+    if not col:
+        raise MetadataError("Give the base column, or map a 'station' column, to identify base readings.")
+    if col not in survey.data.columns:
+        raise ParameterError(f"Column '{col}' is not in '{survey.name}'.")
+    for role in ("time", "field"):
+        if not survey.has(role):
+            raise MetadataError(f"Loop correction needs a {role} column mapped.")
+    is_base = match_base(survey.data[col], base_value)
+    if not is_base.any():
+        raise PreconditionError(f"No reading in '{col}' equals {base_value!r}.")
+    t, _aware = times_to_seconds(survey.column("time"))
+    res = loop_drift_correction(t, survey.field_values(), is_base, datum=datum, datum_value=datum_value)
+    n_out = int(res.flag_outside.sum())
+    if n_out:
+        ctx.warn(f"{n_out} reading(s) lie before the first or after the last base visit and were not corrected "
+                 "(no extrapolation); they are flagged.")
+    df = survey.data.copy()
+    fcol = survey.column_name("field")
+    df["drift_base_nT"] = res.base_interpolated
+    df["drift_correction_nT"] = res.correction
+    df[f"{fcol}_ldc"] = res.corrected
+    df["is_base_reading"] = res.is_base
+    df["qc_drift_uncorrected"] = res.flag_outside
+    loops = res.loops.copy()
+    if len(loops):
+        t0 = pd.Timestamp("1970-01-01")
+        loops.insert(1, "start", (t0 + pd.to_timedelta(loops["start_s"], unit="s")).astype(str))
+        loops.insert(2, "end", (t0 + pd.to_timedelta(loops["end_s"], unit="s")).astype(str))
+        loops = loops.drop(columns=["start_s", "end_s"])
+    out = survey.derive(data=df, roles=survey.roles.with_(field=f"{fcol}_ldc"), name=f"{survey.name} | loop drift",
+                        provenance=ctx.provenance, corrections=survey.meta.corrections + (Corrections.LOOP_DRIFT,),
+                        quantity=(survey.meta.quantity or survey.meta.field_kind.description)
+                        + " (drift corrected from base loops)")
+    rep = {k: v for k, v in res.report.items() if not k.endswith("_visit_s")}
+    rep["base_column"] = col
+    rep["base_value"] = base_value
+    return OperationOutput([out], report=rep, tables={"loops": loops})
+
+
+@operation(
+    "corrections.lag", title="Lag (parallax) correction", category="Corrections",
+    inputs=(SURVEY,),
+    params=(
+        Param("lag", "float", None, label="Lag",
+              help="How late each reading is relative to its position. Positive = move readings back along the "
+                   "line."),
+        Param("lag_unit", "choice", "seconds", choices=("seconds", "records", "metres"), label="Lag unit",
+              help="seconds (needs time), records (fiducials; constant sampling) or metres along track."),
+    ),
+    description="""
+Moves each reading to where it was measured: P(t) = P_GPS(t − lag). The lag
+combines the magnetometer's processing delay and the antenna-to-sensor
+separation divided by ground speed. Uncorrected, anomalies shift along the
+direction of travel and opposite-direction lines show a herringbone pattern.
+Positions are interpolated within each line only; readings whose shifted
+position falls outside their line get no position and are flagged. Values are
+not changed; new coordinate columns are added and the originals kept.
+""",
+    references=("Luyendyk1997", "Reeves2005"),
+)
+def _lag(*, ctx, survey, lag, lag_unit):
+    from magsurvey.corrections.diurnal import times_to_seconds
+    from magsurvey.corrections.lag import lag_shift
+
+    if Corrections.LAG in survey.meta.corrections:
+        raise PreconditionError(f"A lag correction is already recorded for '{survey.name}'.")
+    if not survey.has("line"):
+        raise MetadataError("Lag correction works line by line: map a line column (or run 'Identify lines').")
+    roles = [r for r in ("x", "y", "lon", "lat") if survey.has(r)]
+    if not ({"x", "y"} <= set(roles) or {"lon", "lat"} <= set(roles)):
+        raise MetadataError("The survey has no coordinates (x/y or lon/lat) to correct.")
+    times = None
+    if survey.has("time"):
+        times, _ = times_to_seconds(survey.column("time"))
+    elif lag_unit == "seconds":
+        raise MetadataError("A lag in seconds needs a time column; give the lag in records or metres instead.")
+    x = y = None
+    if survey.has("x") and survey.has("y") and survey.meta.xy_unit in ("metre", "unknown"):
+        x, y = survey.xy()
+    if lag_unit == "metres" and x is None:
+        raise PreconditionError("A lag in metres needs projected x/y coordinates in metres; project the data first.")
+    if lag_unit == "metres" and survey.meta.xy_unit == "unknown":
+        ctx.warn("Coordinate units are unknown; the lag distance is taken in the coordinates' own units.")
+    if lag < 0:
+        ctx.warn("Negative lag: readings are moved FORWARD along each line.")
+    coords = {r: survey.values(r) for r in roles}
+    res = lag_shift(coords, survey.line_ids(), lag, lag_unit, times_s=times, x=x, y=y)
+    df = survey.data.copy()
+    new_roles = {}
+    for r in roles:
+        col = survey.column_name(r)
+        new = f"{col}_lag"
+        df[new] = res.coords[r]
+        new_roles[r] = new
+    df["qc_lag_no_position"] = res.flag
+    if res.flag.any():
+        ctx.warn(f"{int(res.flag.sum())} reading(s) at line ends have no lag-corrected position (positions are not "
+                 "extrapolated); their new coordinates are no-data and they are flagged.")
+    out = survey.derive(data=df, roles=survey.roles.with_(**new_roles), name=f"{survey.name} | lag",
+                        provenance=ctx.provenance, corrections=survey.meta.corrections + (Corrections.LAG,))
+    rep = dict(res.report)
+    rep["new_columns"] = new_roles
+    return OperationOutput([out], report=rep, tables={"lines": res.per_line})
 
 
 def _positions_lonlat(survey, ctx):
@@ -511,9 +785,14 @@ def _igrf_removal(*, ctx, survey, date_source, survey_date, height_source, heigh
         )
     if Corrections.MAIN_FIELD in survey.meta.corrections:
         raise PreconditionError("The main field has already been removed from this dataset.")
-    if Corrections.DIURNAL not in survey.meta.corrections:
+    if not any(c in survey.meta.corrections for c in Corrections.TIME_VARIATION):
         ctx.warn("No diurnal correction recorded for this dataset; the anomaly will contain time variations.")
     lon, lat = _positions_lonlat(survey, ctx)
+    at_origin = int(np.sum((lon == 0) & (lat == 0)))
+    if at_origin:
+        ctx.warn(f"{at_origin} record(s) are at longitude 0, latitude 0, a common placeholder for a missing GPS fix. "
+                 "Their main field was computed at 0°N 0°E and is wrong unless the survey really is there. QC flags "
+                 "them (qc_zero_position): leave them out of gridding.")
     years = _survey_years(survey, date_source, survey_date)
     h = _survey_heights(survey, height_source, height_m)
     if height_reference == "mean_sea_level":
@@ -569,26 +848,66 @@ def _igrf_params(*, ctx, survey, survey_date, height_m):
     return OperationOutput([], report=rep)
 
 
+def tie_mask(values, tie_values: str = "tie") -> np.ndarray:
+    """Records whose line-type value is one of ``tie_values`` (comma-separated).
+
+    Text is compared without case or surrounding spaces; numbers numerically, so
+    the code '4' matches 4 and 4.0.
+    """
+    wanted = [t.strip().lower() for t in str(tie_values).split(",") if t.strip()]
+    nums = []
+    for t in wanted:
+        try:
+            nums.append(float(t))
+        except ValueError:
+            pass
+    s = pd.Series(values)
+    if pd.api.types.is_numeric_dtype(s.dtype) and not pd.api.types.is_bool_dtype(s.dtype):
+        return np.isin(s.to_numpy(float), nums) if nums else np.zeros(len(s), dtype=bool)
+    text = s.astype("string").str.strip().str.lower()
+    hit = text.isin(wanted).fillna(False).to_numpy(bool)
+    if nums:
+        hit = hit | np.isin(pd.to_numeric(text, errors="coerce").to_numpy(float), nums)
+    return hit
+
+
+def _no_tie_message(values, tie_values: str) -> str:
+    seen = pd.Series(values).dropna().unique()
+    shown = ", ".join(f"{v:g}" if isinstance(v, (int, float, np.number)) else str(v) for v in sorted(seen, key=str)[:10])
+    more = f" and {len(seen) - 10} more" if len(seen) > 10 else ""
+    return (f"the line-type column holds {shown}{more}, and none of them is a tie value ('{tie_values}'). Set "
+            "'Tie-line values' to the code the survey documentation gives for tie lines, or identify the ties by "
+            "direction.")
+
+
 @operation(
     "corrections.tie_line_levelling", title="Tie-line levelling", category="Corrections",
     inputs=(SURVEY,),
     params=(
         Param("method", "choice", "ties_fixed_constant",
-              choices=("ties_fixed_constant", "ties_fixed_linear", "network_least_squares")),
+              choices=("ties_fixed_constant", "ties_fixed_linear", "network_least_squares", "network_robust"),
+              help="Ties fixed: the ties are the reference. Network: lines and ties are adjusted together; "
+                   "robust down-weights crossovers that disagree with the rest."),
         Param("tie_source", "choice", "line_type_column", choices=("line_type_column", "direction"),
               help="Identify tie lines from the line-type column, or by line direction."),
+        Param("tie_values", "str", "tie", label="Tie-line values",
+              help="Values of the line-type column that mark tie lines, comma-separated: 'tie', or the code "
+                   "the survey documentation gives (e.g. 4)."),
         Param("direction_tolerance", "float", 30.0, minimum=1.0, maximum=45.0, unit="deg"),
     ),
     description="""
 Finds crossovers between traverse and tie lines, computes misfits (tie − line)
-and removes level differences (constant or linear per line with ties fixed, or a
-network least-squares adjustment). The crossover table and before/after misfit
-statistics are reported. Relative levels only; absolute level is not recoverable.
+and removes level differences: constant or linear per line with the ties fixed, or
+a network adjustment of lines and ties together (least squares, or robust with
+Huber weights so that a few bad crossovers cannot pull whole lines). The crossover
+table, a per-line table with the median misfit before and after, and before/after
+misfit statistics are reported. Relative levels only; the absolute level is not
+recoverable.
 """,
-    references=("Luyendyk1997", "Yarger1978"),
+    references=("Luyendyk1997", "Yarger1978", "Huber1964"),
 )
-def _tie_levelling(*, ctx, survey, method, tie_source, direction_tolerance):
-    from magsurvey.corrections.levelling import level_lines
+def _tie_levelling(*, ctx, survey, method, tie_source, direction_tolerance, tie_values="tie"):
+    from magsurvey.corrections.levelling import MAX_GAP_STEPS, level_lines
     from magsurvey.qc.lines import classify_lines
 
     if not survey.has("line"):
@@ -598,8 +917,10 @@ def _tie_levelling(*, ctx, survey, method, tie_source, direction_tolerance):
     if tie_source == "line_type_column":
         if not survey.has("line_type"):
             raise MetadataError("No line-type column mapped; use tie_source='direction'.")
-        lt = pd.Series(survey.column("line_type")).astype(str).str.lower()
-        types = {k: ("tie" if v == "tie" else "line") for k, v in zip(lines, lt)}
+        is_tie = tie_mask(survey.column("line_type"), tie_values)
+        types = {k: ("tie" if t else "line") for k, t in zip(lines, is_tie)}
+        if not any(v == "tie" for v in types.values()):
+            raise PreconditionError(f"No tie lines identified: {_no_tie_message(survey.column('line_type'), tie_values)}")
     else:
         types = classify_lines(x, y, lines, direction_tolerance)
     if not any(v == "tie" for v in types.values()):
@@ -607,6 +928,24 @@ def _tie_levelling(*, ctx, survey, method, tie_source, direction_tolerance):
     lev, xo, table, rep = level_lines(x, y, survey.field_values(), lines, types, method)
     if rep.get("lines_without_crossovers"):
         ctx.warn(f"{len(rep['lines_without_crossovers'])} line(s) have no crossovers and were not levelled.")
+    if rep.get("crossovers_skipped_in_gaps"):
+        ctx.warn(f"{rep['crossovers_skipped_in_gaps']} crossover(s) were not used: the field value is missing there, "
+                 f"over more than {MAX_GAP_STEPS:g} sample spacings on the line or the tie.")
+    before, after = rep.get("misfit_median_abs_before"), rep.get("misfit_median_abs_after")
+    if before is not None and after > before:
+        unit = survey.meta.field_unit
+        msg = (f"Levelling made the crossover misfits worse: median |misfit| {before:.2f} {unit} before, "
+               f"{after:.2f} {unit} after.")
+        if not method.startswith("network"):
+            ties = table[table["type"] == "tie"].dropna(subset=["median_misfit_after"])
+            worst = ties.reindex(ties["median_misfit_after"].abs().sort_values(ascending=False).index).head(3)
+            if len(worst):
+                msg += " Median misfit left on the ties: " + ", ".join(
+                    f"{r.line} {r.median_misfit_after:+.2f}" for r in worst.itertuples()) + "."
+            msg += (" This method takes the tie lines as correct; if a tie has a level error of its own, every "
+                    "line it crosses inherits it. The network methods (network_least_squares, network_robust) adjust "
+                    "the ties as well.")
+        ctx.warn(msg)
     df = survey.data.copy()
     fcol = survey.column_name("field")
     df[f"{fcol}_lev"] = lev
@@ -672,22 +1011,39 @@ def _microlevel(*, ctx, grid, line_azimuth, line_spacing, across_factor, along_w
         Param("tension", "float", 0.25, minimum=0.0, maximum=0.99, advanced=True, help="Minimum curvature: tension T."),
         Param("idw_power", "float", 2.0, minimum=0.5, maximum=6.0, advanced=True),
         Param("idw_neighbours", "int", 12, minimum=1, maximum=200, advanced=True),
+        Param("exclude_tie_lines", "bool", False, label="Grid traverse lines only",
+              help="Leave the tie lines out. They serve the levelling, and a level error left on a tie shows as "
+                   "a streak along it. Needs the line-type column."),
+        Param("tie_values", "str", "tie", label="Tie-line values", advanced=True,
+              help="With 'Grid traverse lines only': values of the line-type column that mark tie lines, "
+                   "comma-separated ('tie', or the survey's code, e.g. 4)."),
     ),
     description="""
 Interpolates the survey field onto a regular grid with the chosen method, then
 BLANKS nodes far from data so that extrapolation is never presented as data.
 Minimum curvature (thin-plate with tension) is the usual choice for magnetic data.
+Tie lines can be left out, so that the grid is made from the traverse lines only.
 """,
     references=("Briggs1974", "SmithWessel1990", "Reeves2005"),
 )
 def _grid(*, ctx, survey, method, cell_size, blank_distance, margin, aggregate, smoothing, tension,
-          idw_power, idw_neighbours):
+          idw_power, idw_neighbours, exclude_tie_lines=False, tie_values="tie"):
     from magsurvey.gridding.core import GridSpec, grid_data, suggest_cell_size
 
     _require_cartesian(survey, ctx)
     x, y = survey.xy()
     v = survey.field_values()
     ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(v)
+    n_tie = None
+    if exclude_tie_lines:
+        if not survey.has("line_type"):
+            raise MetadataError("Leaving out the tie lines needs the line-type column mapped.")
+        is_tie = tie_mask(survey.column("line_type"), tie_values)
+        n_tie = int((ok & is_tie).sum())
+        if n_tie == 0:
+            ctx.warn(f"No tie-line records found, so nothing was left out: "
+                     f"{_no_tie_message(survey.column('line_type'), tie_values)}")
+        ok &= ~is_tie
     if ok.sum() < 3:
         raise PreconditionError("Fewer than three valid observations.")
     from magsurvey.gridding.lattice import looks_like_grid_export, regular_lattice
@@ -716,6 +1072,8 @@ def _grid(*, ctx, survey, method, cell_size, blank_distance, margin, aggregate, 
     if method == "idw":
         ctx.warn("IDW produces 'bull's-eye' artefacts around isolated observations.")
     info["cell_size_reason"] = reason
+    if n_tie is not None:
+        info["tie_records_excluded"] = n_tie
     meta = survey.meta.derived(name=f"{survey.name} | grid {method}", provenance=ctx.provenance,
                                extra={"gridding": info})
     return OperationOutput([GridDataset(g, spec.x0, spec.y0, spec.dx, spec.dy, meta)], report=info)

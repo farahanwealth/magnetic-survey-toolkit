@@ -34,6 +34,7 @@ CHOICE_LABELS = {
     "line_type_column": "from the line-type column", "direction": "by line direction",
     "ties_fixed_constant": "constant per line (ties fixed)", "ties_fixed_linear": "constant + trend per line (ties fixed)",
     "network_least_squares": "network least squares",
+    "network_robust": "network, robust (Huber)",
     "minimum_curvature": "minimum curvature (recommended)", "linear": "linear (triangulation)",
     "cubic": "cubic (triangulation)", "idw": "inverse distance weighting", "nearest": "nearest neighbour",
     "block_mean": "block mean", "block_median": "block median",

@@ -119,6 +119,37 @@ REFERENCES: dict[str, dict[str, str]] = {
     "Yarger1978": {"citation": "Yarger, H. L., Robertson, R. R., & Wentland, R. L. (1978). Diurnal drift removal "
                    "from aeromagnetic data using least squares. Geophysics, 43(6), 1148–1156.",
                    "used_for": "Least-squares network adjustment of line levels", "verified": "standard"},
+    "Huber1964": {"citation": "Huber, P. J. (1964). Robust estimation of a location parameter. The Annals of "
+                  "Mathematical Statistics, 35(1), 73–101. doi:10.1214/aoms/1177703732",
+                  "used_for": "Huber weights in the robust network levelling", "verified": "standard"},
+    "Pratt2003": {"citation": "Pratt, D. A. (2003). The ASEG-GDF2 standard for point located data, Draft 4.0 "
+                  "(27 January 2003). ASEG Standards Committee, Australian Society of Exploration Geophysicists. "
+                  "https://www.aseg.org.au/public/200/files/ASEG-GDF2-REV4.pdf",
+                  "used_for": "ASEG-GDF2 import (.dfn definitions, Fortran formats, NULL, PROJ record)",
+                  "verified": "web"},
+    "IAGA2002": {"citation": "IAGA Division V-DAT Working Group (2001; additions 2003, 2011, 2015). IAGA-2002 Data "
+                 "Exchange Format. NOAA National Centers for Environmental Information. "
+                 "https://www.ncei.noaa.gov/services/world-data-system/v-dat-working-group/iaga-2002-data-exchange-format",
+                 "used_for": "IAGA-2002 observatory-data import (records, 99999/88888 markers, units)",
+                 "verified": "web"},
+    "INTERMAGNET2026": {"citation": "Bracke, S. (Ed.), INTERMAGNET Operations Committee and Executive Council "
+                        "(2026). INTERMAGNET Technical Reference Manual, Version 6.0.0. https://tech-man.intermagnet.org",
+                        "used_for": "UTC time stamps of observatory data; WGS-84 station positions; data-type "
+                                    "equivalences (reported = variation, adjusted = provisional)",
+                        "verified": "web"},
+    "Telford1990": {"citation": "Telford, W. M., Geldart, L. P., & Sheriff, R. E. (1990). Applied Geophysics "
+                    "(2nd ed.). Cambridge University Press.",
+                    "used_for": "Field procedures: base-station re-occupation for drift and diurnal control",
+                    "verified": "standard"},
+    "MilsomEriksen2011": {"citation": "Milsom, J., & Eriksen, A. (2011). Field Geophysics (4th ed.). "
+                          "Wiley-Blackwell.",
+                          "used_for": "Field procedures: base stations, loops and drift",
+                          "verified": "standard"},
+    "Bankey2006": {"citation": "Bankey, V., Grauch, V. J. S., Drenth, B. J., & Geophex, Ltd. (2006). Digital data "
+                   "from the Questa-San Luis and Santa Fe East helicopter magnetic surveys in Santa Fe and Taos "
+                   "Counties, New Mexico, and Costilla County, Colorado. U.S. Geological Survey Open-File Report "
+                   "2006-1170. https://pubs.usgs.gov/of/2006/1170/",
+                   "used_for": "Real raw line data processed end to end (validation)", "verified": "web"},
     "Harmonica": {"citation": "Fatiando a Terra Project et al. Harmonica: forward modelling, inversion and "
                   "processing of gravity and magnetic data (v0.7). https://www.fatiando.org/harmonica",
                   "used_for": "Independent test oracle (prism, dipole, FFT filters)", "verified": "oracle"},

@@ -69,6 +69,24 @@ def test_igrf_removal_refuses_anomaly_and_double_correction():
         run_operation("corrections.igrf_removal", {"survey": nocrs}, {"height_source": "constant", "height_m": 0})
 
 
+def test_records_at_lon_lat_zero_are_flagged_and_warned_about():
+    """As in the USGS Santa Fe East file: a record with longitude = latitude = 0
+    (a missing GPS fix) gets a main field computed at 0°N 0°E. It is not changed,
+    but QC flags it and the main-field removal warns."""
+    from magsurvey.qc import checks
+
+    df = pd.DataFrame({"lon": [-105.9, -105.9, 0.0], "lat": [36.0, 36.01, 0.0], "mag": [51000.0, 51001.0, 50976.9]})
+    ds = SurveyDataset(df, ColumnRoles(lon="lon", lat="lat", field="mag"),
+                       DatasetMeta(name="t", field_kind=FieldKind.TOTAL_FIELD, corrections=(Corrections.DIURNAL,)))
+    res = run_operation("corrections.igrf_removal", {"survey": ds},
+                        {"date_source": "fixed_date", "survey_date": "2005-12-05", "height_source": "constant",
+                         "height_m": 2000.0})
+    assert any("1 record(s) are at longitude 0, latitude 0" in w for w in res.warnings)
+    a = res.output.data["anomaly_nT"].to_numpy()
+    assert abs(a[0]) < 1000 and abs(a[2]) > 10000  # wrong by tens of thousands of nT: hence the warning
+    assert checks.run_qc(ds, checks.QCParameters()).flags["qc_zero_position"].tolist() == [False, False, True]
+
+
 def test_full_chain_recovers_true_anomaly(tmp_path, example_dir):
     """Raw absolute field -> diurnal -> IGRF: the recovered anomaly equals the
     forward-modelled truth up to a constant (base datum) with scatter at the noise
@@ -141,7 +159,128 @@ def test_levelling_operation_reports_tables():
     ds, _ = make_levelling_case()
     res = run_operation("corrections.tie_line_levelling", {"survey": ds}, {})
     assert "crossovers" in res.tables and len(res.tables["crossovers"]) == 52
+    assert res.report["crossovers_skipped_in_gaps"] == 0
+    assert {"median_misfit_before", "median_misfit_after"} <= set(res.tables["line_corrections"].columns)
     assert Corrections.TIE_LINE_LEVELLING in res.output.meta.corrections
+
+
+def test_crossovers_bridge_short_gaps_in_values_but_not_long_ones():
+    """Lines here are E-W at y = 0, 200, ... with stations every 20 m, and ties
+    are N-S at x = 0, 1000, 2000, 3000, so line 0 crosses a tie at x = 1000."""
+    ds, _ = make_levelling_case()
+    x, y = ds.xy()
+    types = dict(zip(ds.line_ids(), ds.column("line_type")))
+    lines = ds.line_ids()
+    on_line = (pd.Series(lines).map(types) == "line").to_numpy() & (y == 0)
+    v = ds.field_values().copy()
+    at = {xi: v[on_line & (x == xi)][0] for xi in (980.0, 1040.0)}
+
+    short = v.copy()
+    short[on_line & ((x == 1000) | (x == 1020))] = np.nan  # the crossing record and the next one
+    xo = find_crossovers(x, y, short, lines, types)
+    assert len(xo) == 52 and xo.attrs["skipped_in_gaps"] == 0
+    row = xo[(xo.line_value.notna()) & np.isclose(xo.x, 1000) & np.isclose(xo.y, 0)]
+    assert len(row) == 1
+    # linear between the valued records at 980 m and 1040 m, 20 m into the 60 m gap
+    assert row.line_value.iloc[0] == pytest.approx(at[980.0] + (20 / 60) * (at[1040.0] - at[980.0]), abs=1e-9)
+
+    long = v.copy()
+    long[on_line & (x >= 900) & (x <= 1100)] = np.nan  # 240 m between valued records = 12 steps
+    xo = find_crossovers(x, y, long, lines, types)
+    assert len(xo) == 51 and xo.attrs["skipped_in_gaps"] == 1
+    assert not (np.isclose(xo.x, 1000) & np.isclose(xo.y, 0)).any()
+    rep = level_lines(x, y, long, lines, types, "network_least_squares")[3]
+    assert rep["crossovers_skipped_in_gaps"] == 1
+    res = run_operation("corrections.tie_line_levelling", {"survey": ds.derive(
+        data=ds.data.assign(tmi=long), name="gap", provenance=ds.meta.provenance)}, {})
+    assert any("1 crossover(s) were not used" in w for w in res.warnings)
+
+
+def test_one_bad_tie_median_resists_linear_trend_does_not_network_corrects():
+    """The tie at x = 1000 m carries a +100 nT level error; the other three
+    ties are exact. Every line crosses all four ties.
+
+    * ties_fixed_constant: a line's misfits are three times -offset and once
+      100 - offset, so their median is -offset: the lines come out exact and
+      the bad tie keeps its +100 nT.
+    * ties_fixed_linear: a straight line through misfits 0, 100, 0, 0 at 0,
+      1000, 2000, 3000 m leaves residuals -40, +70, -20, -10 nT (worked out
+      by hand), on every line: the misfits get worse and the op says so.
+    * network_least_squares moves the bad tie and fits every crossover.
+    """
+    ds, _ = make_levelling_case(tie_errors=False)
+    x, _y = ds.xy()
+    lid = ds.line_ids()
+    tie = np.asarray(ds.column("line_type")) == "tie"
+    tie_at = {xi: pd.unique(lid[tie & np.isclose(x, xi)])[0] for xi in (0.0, 1000.0, 2000.0, 3000.0)}
+    df = ds.data.copy()
+    df.loc[df.line == tie_at[1000.0], "tmi"] += 100.0
+    ds = ds.derive(data=df, name="bad tie", provenance=ds.meta.provenance)
+
+    def run(method):
+        res = run_operation("corrections.tie_line_levelling", {"survey": ds}, {"method": method})
+        worse = [w for w in res.warnings if "made the crossover misfits worse" in w]
+        return res, worse, res.tables["line_corrections"].set_index("line")["median_misfit_after"]
+
+    res, worse, med = run("ties_fixed_constant")
+    assert not worse
+    assert med[tie_at[1000.0]] == pytest.approx(100.0, abs=1e-9)
+    assert all(med[tie_at[xi]] == pytest.approx(0.0, abs=1e-9) for xi in (0.0, 2000.0, 3000.0))
+    lev = res.output.field_values()
+    exact = ~np.isin(lid, [tie_at[1000.0]])
+    np.testing.assert_allclose(lev[exact], ds.data["tmi_true"].to_numpy()[exact], atol=1e-9)
+
+    res, worse, med = run("ties_fixed_linear")
+    assert res.report["misfit_median_abs_after"] == pytest.approx(30.0, abs=1e-6)  # median of 10, 20, 40, 70 x 13
+    assert res.report["misfit_median_abs_after"] > res.report["misfit_median_abs_before"]
+    expected = {0.0: -40.0, 1000.0: 70.0, 2000.0: -20.0, 3000.0: -10.0}
+    for xi, m in expected.items():
+        assert med[tie_at[xi]] == pytest.approx(m, abs=1e-6)
+    assert len(worse) == 1 and "network_least_squares" in worse[0]
+    assert f"{tie_at[1000.0]} +70.00" in worse[0]  # the worst tie is named first
+
+    res, worse, med = run("network_least_squares")
+    assert not worse
+    assert med.notna().all() and med.abs().max() < 1e-6
+
+
+def test_robust_network_resists_a_level_error_that_changes_along_a_tie():
+    """As on tie 2712 of the USGS Santa Fe East survey: the tie at x = 1000 m is
+    60 nT out over its northern end only (y >= 2100 m), where it crosses the
+    lines at y = 2200 and 2400 m. One constant per tie cannot fit that: least
+    squares lets those two crossovers pull their lines, Huber weights do not."""
+    ds, _ = make_levelling_case(tie_errors=True)
+    x, y = ds.xy()
+    lid = ds.line_ids()
+    tie = np.asarray(ds.column("line_type")) == "tie"
+    bad_tie = pd.unique(lid[tie & np.isclose(x, 1000.0)])[0]
+    df = ds.data.copy()
+    df.loc[(lid == bad_tie) & (y >= 2100), "tmi"] += 60.0
+    ds = ds.derive(data=df, name="tie error at one end", provenance=ds.meta.provenance)
+    truth = ds.data["tmi_true"].to_numpy()
+    types = dict(zip(lid, ds.column("line_type")))
+    line_at = {yy: pd.unique(lid[~tie & np.isclose(y, yy)])[0] for yy in (0.0, 1200.0, 2200.0, 2400.0)}
+
+    def line_errors(lev):
+        err = lev - truth
+        err = err - np.median(err[~tie])  # the absolute level is not recoverable
+        return {yy: float(np.median(err[lid == k])) for yy, k in line_at.items()}
+
+    lev, xo, _, rep = level_lines(x, y, ds.field_values(), lid, types, "network_least_squares")
+    e = line_errors(lev)
+    assert abs(e[2200.0]) > 5 and abs(e[2400.0]) > 5  # pulled by the two bad crossovers
+
+    lev, xo, table, rep = level_lines(x, y, ds.field_values(), lid, types, "network_robust")
+    e = line_errors(lev)
+    assert all(abs(v) < 0.05 for v in e.values()), e
+    bad = ((xo.tie == bad_tie) & (xo.y >= 2100)).to_numpy()
+    assert bad.sum() == 2 and (xo.weight[bad] < 0.05).all() and (xo.weight[~bad] == 1.0).all()
+    assert rep["crossovers_downweighted"] == 2 and rep["misfit_median_abs_after"] < 1e-3
+    after = table.set_index("line")["median_misfit_after"]
+    assert abs(after[bad_tie]) < 1e-3  # its other crossovers are fitted
+
+    res = run_operation("corrections.tie_line_levelling", {"survey": ds}, {"method": "network_robust"})
+    assert "weight" in res.tables["crossovers"].columns and res.report["crossovers_downweighted"] == 2
 
 
 def test_microlevelling_reduces_striping_and_reports_noise():
@@ -177,3 +316,28 @@ def test_microlevelling_reduces_striping_and_reports_noise():
                         {"line_azimuth": 90.0, "line_spacing": 100.0, "amplitude_limit": 1.0})
     assert np.nanmax(np.abs(lim.outputs[0].values - g.values)) <= 1.0 + 1e-9
     assert any("removed-noise grid" in w for w in res.warnings)
+
+
+def test_tie_lines_given_by_a_code_in_the_line_type_column():
+    """As in Geoscience Australia's line data, where the line type is a number (2 traverse, 4 tie)."""
+    from magsurvey.ops import tie_mask
+
+    ds, _ = make_levelling_case()
+    df = ds.data.copy()
+    df["line_type"] = np.where(df["line_type"].astype(str) == "tie", 4.0, 2.0)
+    coded = ds.derive(data=df, name="coded", provenance=ds.meta.provenance)
+    ref = run_operation("corrections.tie_line_levelling", {"survey": ds}, {})
+    with pytest.raises(PreconditionError, match=r"holds 2, 4, and none of them is a tie value \('tie'\)"):
+        run_operation("corrections.tie_line_levelling", {"survey": coded}, {})
+    res = run_operation("corrections.tie_line_levelling", {"survey": coded}, {"tie_values": "4"})
+    np.testing.assert_array_equal(res.output.field_values(), ref.output.field_values())
+    # text and numbers, with or without decimals, in either kind of column
+    assert tie_mask(np.array([4.0, 2.0, 4.0]), "4").tolist() == [True, False, True]
+    assert tie_mask(pd.Series(["TIE", " tie", "line", "4", "4.0"], dtype="string"), "tie, 4").tolist() == \
+        [True, True, False, True, True]
+    assert not tie_mask(np.array([1.0, 2.0]), "tie").any()
+    g = run_operation("gridding.grid", {"survey": coded}, {"cell_size": 100.0, "exclude_tie_lines": True,
+                                                           "tie_values": "4"})
+    assert g.report["tie_records_excluded"] == int((df["line_type"] == 4.0).sum()) > 0
+    g0 = run_operation("gridding.grid", {"survey": coded}, {"cell_size": 100.0, "exclude_tie_lines": True})
+    assert any("none of them is a tie value" in w for w in g0.warnings)
