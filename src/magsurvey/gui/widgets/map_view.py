@@ -22,10 +22,12 @@ from magsurvey.gui.widgets.common import label, refresh_icons, tool
 from magsurvey.viz.maps import COLORMAPS, STRETCHES, MapStyle, plot_grid, plot_survey, style_colorbar, unit_label
 
 CMAP_NOTES = {
-    "magrainbow": "conventional aeromagnetic rainbow", "turbo": "improved rainbow",
-    "viridis": "perceptually uniform", "cividis": "colour-vision friendly", "magma": "perceptually uniform",
-    "RdBu_r": "diverging, for zero-centred values", "coolwarm": "diverging", "gray": "greyscale",
-    "Spectral_r": "diverging rainbow", "jet": "classic rainbow (not uniform)",
+    "viridis": "perceptually uniform (default)", "cividis": "perceptually uniform, colour-vision friendly",
+    "magma": "perceptually uniform", "gray": "greyscale",
+    "RdBu_r": "diverging, for zero-centred values", "coolwarm": "diverging",
+    "magrainbow": "aeromagnetic rainbow, to compare with published maps; not perceptually uniform: shows false edges",
+    "turbo": "rainbow; not perceptually uniform: shows false edges",
+    "Spectral_r": "diverging rainbow; not perceptually uniform",
 }
 STRETCH_LABELS = {"histeq": "histogram equalised", "linear": "linear (1–99 %)", "symmetric": "symmetric about 0"}
 
@@ -243,7 +245,7 @@ class MapView(QWidget):
     @staticmethod
     def default_cmap(ds) -> str:
         sym = ds.meta.field_kind in (FieldKind.DERIVED, FieldKind.RESIDUAL) and "tilt" not in ds.meta.quantity
-        return "RdBu_r" if sym else "magrainbow"
+        return "RdBu_r" if sym else "viridis"
 
     def style(self, screen: bool = False) -> MapStyle:
         """Current display settings. ``screen``: as drawn in the interface (no title, since
@@ -253,7 +255,7 @@ class MapView(QWidget):
         except ValueError:
             ci = None
         t = th.current()
-        return MapStyle(cmap=self.cmap.currentData() or "magrainbow", stretch=self.stretch.currentData() or "histeq",
+        return MapStyle(cmap=self.cmap.currentData() or "viridis", stretch=self.stretch.currentData() or "histeq",
                         shade=self.shade.isChecked(), sun_azimuth=self.sun_az.value(), contour_interval=ci,
                         contour_color=t.text if (screen and t.dark) else "k", title="" if screen else None,
                         graticule=self.graticule.isChecked() and self.graticule.isEnabled())
@@ -288,7 +290,7 @@ class MapView(QWidget):
             elif isinstance(ds, SurveyDataset) and map_coords(ds) is not None:
                 ax = self.fig.add_subplot(111)
                 flag = "qc_any" if (self.flags.isChecked() and "qc_any" in ds.data.columns) else None
-                m = plot_survey(ax, ds, cmap=self.cmap.currentData() or "magrainbow", flag_column=flag, title="",
+                m = plot_survey(ax, ds, cmap=self.cmap.currentData() or "viridis", flag_column=flag, title="",
                                 graticule=self.graticule.isChecked() and self.graticule.isEnabled())
                 if m is not None:
                     self._colorbar(m, ax, ds)

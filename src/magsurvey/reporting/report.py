@@ -53,7 +53,7 @@ def _figures_for(project, dataset_ids):
         ds = project.get(did)
         if isinstance(ds, GridDataset):
             sym = ds.meta.field_kind.value in ("derived", "residual")
-            style = MapStyle(cmap="RdBu_r" if sym else "magrainbow", stretch="histeq", shade=not sym, graticule=bool(ds.meta.crs))
+            style = MapStyle(cmap="RdBu_r" if sym else "viridis", stretch="histeq", shade=not sym, graticule=bool(ds.meta.crs))
             fig = grid_figure(ds, style, figsize=(6.5, 5.5))
         else:
             if not (ds.has("x") and ds.has("y")):

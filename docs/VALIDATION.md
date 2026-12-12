@@ -3,9 +3,8 @@
 **Scope.** This report covers what has been verified, against what, with which
 tolerance, and why that tolerance is appropriate. All numbers below were
 *measured* with the test suite and equivalent development scripts
-(magsurvey 0.1.0 with the unreleased changes listed in the changelog, Python 3.14,
-NumPy 2.5, SciPy 1.18, Windows 11). Run `pytest` to reproduce them; any failure is a
-regression.
+(magsurvey 0.1.1, Python 3.14, NumPy 2.5, SciPy 1.18, Windows 11). Run `pytest` to
+reproduce them; any failure is a regression.
 
 **What "verified" means here.** A feature counts as verified only when its output
 has been compared quantitatively with something independent: an analytical
@@ -13,7 +12,7 @@ solution, an exact identity, an independently written implementation (Harmonica,
 ppigrf), or a synthetic dataset whose truth is known. Running without error is
 not verification.
 
-**Test suite status:** 280 tests, all passing
+**Test suite status:** 281 tests, all passing
 (`pytest -q`, 80–100 s). Oracle tests run when Harmonica and ppigrf are installed;
 they were run. The real-data results below come from scripts run on the downloaded
 files, which are not part of the test suite. The tests that came from them use
@@ -163,8 +162,8 @@ Mexico:
 
 The scripts that produced these numbers are in
 [examples/usgs_santa_fe_east](../examples/usgs_santa_fe_east/). The run used a
-12-thread AMD CPU (AMD64 Family 23 Model 96), Python 3.14 and magsurvey 0.1.0 with
-this release's changes:
+12-thread AMD CPU (AMD64 Family 23 Model 96), Python 3.14 and the code released as
+magsurvey 0.1.1:
 
 - the 8 processing steps took 44–65 s;
 - the whole script, with the comparison runs, took 74–105 s.

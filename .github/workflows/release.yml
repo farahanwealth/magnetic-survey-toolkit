@@ -1,0 +1,55 @@
+name: release
+
+# Pushing a tag such as v0.1.1 builds the Windows application and the Python
+# package, tests them, and creates a DRAFT release with the files attached.
+# Nothing is public until the draft is published on GitHub.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: The tag must match the package version
+        shell: bash
+        run: |
+          v=$(python -c "import sys; sys.path.insert(0, 'src'); from magsurvey._version import __version__; print(__version__)")
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then echo "Tag $GITHUB_REF_NAME does not match version $v"; exit 1; fi
+      - name: Install the application's dependencies only
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[gui,geo]" "pyinstaller>=6.16" build
+      - name: Build the Windows application (runs its self-test)
+        run: python packaging/build.py
+      - name: Build the Python package
+        run: python -m build --outdir dist
+      - name: Test
+        run: |
+          pip install ".[gui,geo,dev]"
+          pytest -q
+      - name: Release notes
+        shell: bash
+        run: python packaging/release_notes.py "${GITHUB_REF_NAME#v}" > release_notes.md
+      - name: Draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: true
+          name: magsurvey ${{ github.ref_name }}
+          body_path: release_notes.md
+          files: |
+            dist/magsurvey-*-windows-x64.zip
+            dist/magsurvey-*-windows-x64.zip.sha256
+            dist/*.whl
+            dist/*.tar.gz

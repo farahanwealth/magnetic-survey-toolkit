@@ -69,8 +69,10 @@ Still open:
 
 ## 1.0 — distribution
 
-- Windows installer (PyInstaller/Briefcase), with Qt shipped as separate shared
-  libraries for LGPL compliance.
+- ~~A Windows application without Python~~: a portable folder built with PyInstaller,
+  Qt shipped as separate libraries for LGPL compliance (0.1.1). Still open: an
+  installer (Start-menu entry, file associations, uninstaller) and code signing, so
+  that Windows SmartScreen does not warn.
 - Documentation website; tutorials as notebooks.
 - Performance: chunked import of large delimited text files (ASEG-GDF2 is done); multigrid minimum curvature.
 

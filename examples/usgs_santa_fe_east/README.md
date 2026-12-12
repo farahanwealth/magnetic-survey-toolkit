@@ -45,7 +45,7 @@ The scripts read the data files and never change them. The pipeline overwrites o
 
 ## What to expect
 
-These numbers were measured with magsurvey 0.1.0 plus the changes of the 0.2 work;
+These numbers were measured with the code released as magsurvey 0.1.1;
 see `docs/VALIDATION.md` for the full table.
 
 - Diurnal correction: equal to the contractor's `magd` within the file's 0.01 nT.

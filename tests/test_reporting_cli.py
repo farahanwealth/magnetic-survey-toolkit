@@ -62,3 +62,11 @@ def test_cli_workflow(tmp_path, example_dir, capsys):
     assert "bit-identical" in capsys.readouterr().out
     # scientific guardrail surfaces as a clean error, not a traceback
     assert main(["run", proj, "corrections.igrf_removal", "--input", "survey=air"]) == 2
+
+
+def test_selftest_command_checks_an_installation(capsys):
+    from magsurvey.cli import main
+
+    assert main(["selftest", "--no-gui"]) == 0
+    out = capsys.readouterr().out
+    assert "6 of 6 checks passed." in out and "FAIL" not in out

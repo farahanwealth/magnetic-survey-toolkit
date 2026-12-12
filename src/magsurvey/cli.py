@@ -205,6 +205,134 @@ def cmd_gui(a):
     return gui_main([a.project] if a.project else [])
 
 
+def cmd_selftest(a):
+    """Check an installation: a small processing chain on synthetic data, each
+    library the toolkit relies on, and (unless --no-gui) the interface off screen."""
+    import os
+    import shutil
+    import tempfile
+    import time
+
+    import numpy as np
+
+    work = Path(tempfile.mkdtemp(prefix="magsurvey_selftest_"))
+    state: dict = {}
+    results: list[tuple[str, bool, str]] = []
+
+    def check(name, fn):
+        t0 = time.perf_counter()
+        try:
+            detail = fn() or ""
+            ok = True
+        except Exception as exc:  # noqa: BLE001 - every failure is reported, none stops the others
+            detail, ok = f"{type(exc).__name__}: {exc}", False
+            cause = exc.__cause__ or exc.__context__
+            while cause is not None:  # the underlying error, e.g. a library that failed to load
+                detail += f" <- {type(cause).__name__}: {cause}"
+                cause = cause.__cause__ or cause.__context__
+        dt = time.perf_counter() - t0
+        results.append((name, ok, detail))
+        print(f"{'ok  ' if ok else 'FAIL'}  {name} ({dt:.1f} s){': ' + detail if detail else ''}", flush=True)
+
+    def example():
+        from magsurvey.modelling.examples import make_example_project
+
+        p = make_example_project(work / "project")
+        state["p"] = p
+        state["ids"] = {e["name"]: i for i, e in p.dataset_entries().items()}
+        return f"{len(state['ids'])} datasets"
+
+    def chain():
+        p, ids = state["p"], state["ids"]
+        qc = p.run("qc.run_checks", {"survey": ids["ground raw"]}, {}).output
+        dc = p.run("corrections.diurnal", {"survey": qc.id, "base": ids["base station"]}, {}).output
+        an = p.run("corrections.igrf_removal", {"survey": dc.id}, {"height_reference": "mean_sea_level"}).output
+        g = p.run("gridding.grid", {"survey": an.id}, {"cell_size": 2.5, "blank_distance": 15.0}).output
+        rtp = p.run("transforms.reduce_to_pole", {"grid": g.id}, {"inclination": 63.7, "declination": 4.99}).output
+        state["grid"], state["anomaly"] = g, an
+        if not np.isfinite(rtp.values).any():
+            raise RuntimeError("the reduced-to-pole grid is empty")
+        return f"QC, diurnal, IGRF-14, gridding ({g.nx} x {g.ny}), reduction to the pole"
+
+    def geotiff():
+        from magsurvey.io.grids import read_raster, write_raster
+
+        g = state["grid"]
+        back, _ = read_raster(write_raster(g, work / "grid.tif"), field_kind="anomaly")
+        same = np.allclose(back.values, g.values, equal_nan=True)
+        if not same:
+            raise RuntimeError("the GeoTIFF read back differs from the grid written")
+        return "written and read back unchanged (GDAL)"
+
+    def geopackage():
+        from magsurvey.io.export import write_geopackage
+
+        return f"{write_geopackage(state['anomaly'], work / 'points.gpkg').stat().st_size:,} bytes"
+
+    def gdf2():
+        from magsurvey.io import ImportSpec
+        from magsurvey.io.tabular import read_table
+
+        (work / "s.dfn").write_text("DEFN 1 ST=RECD,RT=;LINE:I6\nDEFN 2 ST=RECD,RT=;X:F10.1\nDEFN 3 ST=RECD,RT=;Y:F11.1\n"
+                                    "DEFN 4 ST=RECD,RT=;MAG:F10.2:NULL=-99999.00\nDEFN 5 ST=RECD,RT=;END DEFN\n")
+        rows = [f"{1010:6d}{500000.0 + 10 * k:10.1f}{6100000.0:11.1f}{51234.5 + k:10.2f}" for k in range(50)]
+        (work / "s.dat").write_text("\n".join(rows) + "\n")
+        ds, _ = read_table(ImportSpec(path=str(work / "s.dat"), roles={"x": "X", "y": "Y", "field": "MAG"},
+                                      field_kind="total_field"))
+        if ds.n_records != 50 or abs(float(ds.field_values()[-1]) - 51283.5) > 1e-9:
+            raise RuntimeError("ASEG-GDF2 values not read correctly")
+        return "50 records (Arrow)"
+
+    def reports():
+        from magsurvey.reporting.report import write_html_report, write_pdf_report
+
+        html, pdf = write_html_report(state["p"]), write_pdf_report(state["p"])
+        return f"HTML {html.stat().st_size:,} bytes, PDF {pdf.stat().st_size:,} bytes"
+
+    def gui():
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from magsurvey.gui.app import create_app
+        from magsurvey.gui.main_window import MainWindow
+        from magsurvey.project import Project
+
+        app = create_app()
+        w = MainWindow()
+        w.resize(1280, 800)
+        w.set_project(Project.open(state["p"].root))
+        w.show()
+        w.tree.setCurrentItem(w.datasets.items[state["grid"].id])
+        for _ in range(60):
+            app.processEvents()
+            time.sleep(0.01)
+        shot = work / "window.png"
+        w.grab().save(str(shot))
+        w.close()
+        if not shot.is_file() or shot.stat().st_size < 10_000:
+            raise RuntimeError("the window did not render")
+        return f"main window rendered off screen ({os.environ['QT_QPA_PLATFORM']})"
+
+    print(f"magsurvey {__version__} self-test, working in {work}", flush=True)
+    check("example project", example)
+    if "p" in state:
+        check("processing chain", chain)
+    if "grid" in state:
+        check("GeoTIFF export", geotiff)
+        check("GeoPackage export", geopackage)
+    check("ASEG-GDF2 import", gdf2)
+    if "p" in state:
+        check("reports", reports)
+        if not a.no_gui:
+            check("interface", gui)
+    failed = [n for n, ok, _ in results if not ok]
+    if a.keep:
+        print(f"Files kept in {work}")
+    else:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"{len(results) - len(failed)} of {len(results)} checks passed" + (f"; failed: {', '.join(failed)}"
+                                                                             if failed else "."))
+    return 1 if failed else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="magsurvey", description="Magnetic Survey Processing Toolkit")
     ap.add_argument("--version", action="version", version=f"magsurvey {__version__}")
@@ -267,6 +395,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("gui", help="start the graphical interface")
     s.add_argument("project", nargs="?")
     s.set_defaults(func=cmd_gui)
+    s = sub.add_parser("selftest", help="check the installation on synthetic data")
+    s.add_argument("--no-gui", action="store_true", help="skip opening the interface")
+    s.add_argument("--keep", action="store_true", help="keep the files it writes")
+    s.set_defaults(func=cmd_selftest)
     return ap
 
 

@@ -7,10 +7,13 @@ Display conventions
   grid cells). Histogram equalisation is the usual default for magnetic maps
   because anomaly amplitudes are strongly skewed; the colour bar then has
   non-linear tick spacing.
-* **Colour maps**: ``turbo`` (an improved rainbow, conventional for TMI),
-  perceptually uniform ``viridis``/``cividis`` (recommended for colour-vision
-  deficiency), diverging ``RdBu_r`` for zero-centred quantities (derivatives,
-  residuals, tilt).
+* **Colour maps**: the default is ``viridis``, perceptually uniform: its
+  lightness rises steadily, so no false edges appear and it reads with
+  colour-vision deficiency (Crameri et al., 2020). Diverging ``RdBu_r`` is the
+  default for zero-centred quantities (derivatives, residuals). The rainbows
+  (``magrainbow``, ``turbo``) remain for comparison with published aeromagnetic
+  maps; their lightness jumps (around yellow and cyan) show as boundaries that
+  are not in the data. ``jet`` is not offered.
 * **Sun shading** (hill-shading) emphasises gradients and lineaments; the
   illumination azimuth biases which strikes are enhanced, so try several.
 * Synthetic datasets are watermarked "SYNTHETIC".
@@ -40,7 +43,10 @@ MAGRAINBOW = [(0.00, "#0000b4"), (0.08, "#0050ff"), (0.16, "#00b4ff"), (0.24, "#
 if "magrainbow" not in matplotlib.colormaps:
     matplotlib.colormaps.register(mcolors.LinearSegmentedColormap.from_list("magrainbow", MAGRAINBOW, N=256))
 
-COLORMAPS = ("magrainbow", "turbo", "viridis", "cividis", "magma", "RdBu_r", "coolwarm", "gray", "Spectral_r", "jet")
+#: Perceptually uniform maps first; the rainbows last, for comparison with published maps.
+COLORMAPS = ("viridis", "cividis", "magma", "gray", "RdBu_r", "coolwarm", "magrainbow", "turbo", "Spectral_r")
+#: Not perceptually uniform: their lightness does not rise steadily.
+RAINBOWS = ("magrainbow", "turbo", "Spectral_r")
 STRETCHES = ("histeq", "linear", "symmetric")
 
 
@@ -72,7 +78,7 @@ class HistEqNorm(mcolors.Normalize):
 
 @dataclass
 class MapStyle:
-    cmap: str = "magrainbow"
+    cmap: str = "viridis"
     stretch: str = "histeq"
     clip_percent: tuple[float, float] = (1.0, 99.0)
     contour_interval: float | None = None
@@ -314,7 +320,7 @@ def plot_grid(ax: Axes, grid: GridDataset, style: MapStyle | None = None, points
     return mappable
 
 
-def plot_survey(ax: Axes, ds: SurveyDataset, *, color_by_field: bool = True, cmap: str = "magrainbow",
+def plot_survey(ax: Axes, ds: SurveyDataset, *, color_by_field: bool = True, cmap: str = "viridis",
                 flag_column: str | None = None, marker_size: float = 4.0, title: str | None = None,
                 max_points: int = 150_000, graticule: bool = False):
     """Survey-location map coloured by the field values; flagged records circled.

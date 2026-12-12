@@ -3,7 +3,31 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/);
 versioning: [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.1.1] — 2026-12-12
+
+The first release with a downloadable Windows application. It also brings the work
+toward 0.2 (see the roadmap): field-data tools, large surveys, and validation on two
+real airborne surveys.
+
+### Added — Windows application
+- **A Windows application** (`magsurvey-<version>-windows-x64.zip`): unzip and run
+  `magsurvey-gui.exe`; no Python needed. Built with PyInstaller as a folder, so Qt and PySide6 stay
+  separate, replaceable libraries (LGPL). `magsurvey.exe` in the same folder is the command line. The
+  licences of every bundled library are in `THIRD_PARTY_LICENSES.txt`. Not code-signed yet, so
+  Windows SmartScreen may warn on first start.
+- **`magsurvey selftest`**: checks an installation on synthetic data (import, QC, diurnal and IGRF
+  corrections, gridding, reduction to the pole, GeoTIFF and GeoPackage export, ASEG-GDF2 import,
+  reports, and the interface off screen). The release build runs it on the packaged application
+  before anything is published.
+- **Release workflow**: pushing a version tag builds the application and the Python package, runs the
+  tests and drafts a GitHub release with the files and their checksum.
+
+### Changed — colour maps
+- **The default colour map is now `viridis`**, perceptually uniform, for total field and anomalies;
+  zero-centred quantities keep the diverging `RdBu_r`. The rainbows (`magrainbow`, `turbo`) remain
+  for comparing with published aeromagnetic maps, labelled as not perceptually uniform: their
+  brightness jumps around yellow and cyan read as edges that are not in the data (Crameri et al.,
+  2020). `jet` is no longer offered.
 
 ### Added — field-data readiness
 - **ASEG-GDF2 import** (`io/aseg_gdf.py`). Columns, units, NULL values and long names are taken

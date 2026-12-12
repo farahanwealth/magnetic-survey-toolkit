@@ -4,7 +4,7 @@ An open-source, Windows-friendly application and Python library for **importing,
 quality-controlling, correcting, gridding, transforming and interpreting magnetic
 survey data** — with complete processing provenance and validated algorithms.
 
-> **Status: 0.1.0 (alpha).** The scientific engine is tested against analytical
+> **Status: 0.1.1 (alpha).** The scientific engine is tested against analytical
 > solutions and independent implementations (see [docs/VALIDATION.md](docs/VALIDATION.md)).
 > It has also been run on real public data: raw airborne line data from a USGS
 > survey were processed end to end and compared with the published grid. The
@@ -25,7 +25,7 @@ survey data** — with complete processing provenance and validated algorithms.
 | **Guided, not automatic** | The interface follows the processing chain, shows what each dataset *is* (field kind, CRS, corrections applied), suggests the sensible next step with the reason, and explains every operation (when to use it, pitfalls, how to check the result). Nothing is run or declared for you. |
 | **One engine, three interfaces** | Desktop GUI (PySide6), command line, and a plain Python API usable in Jupyter. |
 
-## Features (development version; [CHANGELOG](CHANGELOG.md) lists what is new since 0.1.0)
+## Features (0.1.1; the [CHANGELOG](CHANGELOG.md) lists what is new since 0.1.0)
 
 | Area | Implemented |
 |---|---|
@@ -39,7 +39,18 @@ survey data** — with complete processing provenance and validated algorithms.
 | Modelling | Dipole, sphere, prism, block, dipping dyke, sill, fault step; synthetic surveys and grids (labelled SYNTHETIC) |
 | Output | CSV + JSON metadata, Geosoft-style XYZ, GeoPackage, GeoTIFF/ASC/GRD, PNG/SVG/PDF figures, HTML and PDF processing reports, replayable recipes |
 
-## Installation (Windows, macOS, Linux)
+## Download the Windows application
+
+No Python needed: from the [Releases page](https://github.com/farahanwealth/magnetic-survey-toolkit/releases),
+download `magsurvey-<version>-windows-x64.zip`, unzip the whole folder and double-click
+`magsurvey-gui.exe`.
+
+- Windows SmartScreen may warn, because the program is not code-signed yet: click
+  *More info*, then *Run anyway*.
+- `magsurvey.exe selftest`, in the same folder, checks the installation.
+- `README_FIRST.txt` in the folder explains the rest.
+
+## Installation as a Python package (Windows, macOS, Linux)
 
 Requires Python ≥ 3.10.
 
@@ -112,7 +123,7 @@ node-registered with row 0 at the south. Details: [docs/theory/conventions.md](d
 
 ## Validation
 
-Validation covers 280 automated tests. Highlights from measured results:
+Validation covers 281 automated tests. Highlights from measured results:
 
 - Prism model vs Harmonica: agreement to 1e-14.
 - Vertical derivative, upward continuation and RTP vs analytical fields: errors below 1% of peak.

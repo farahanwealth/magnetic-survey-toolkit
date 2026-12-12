@@ -7,6 +7,14 @@ the README.
 
 ## 0. Install and start
 
+**On Windows, without Python:** download `magsurvey-<version>-windows-x64.zip` from the
+[Releases page](https://github.com/farahanwealth/magnetic-survey-toolkit/releases), unzip
+the whole folder and double-click `magsurvey-gui.exe`. The program is not code-signed
+yet, so Windows SmartScreen may warn: click *More info*, then *Run anyway*. To check the
+installation, open a terminal in the folder and run `magsurvey.exe selftest`.
+
+**As a Python package** (Windows, macOS, Linux), from a copy of the source:
+
 ```bash
 pip install -e ".[gui,geo]"
 magsurvey-gui
@@ -348,8 +356,13 @@ The map toolbar sits to the right of the tabs. On narrow windows the inactive ta
 shrink to icons, and on very narrow ones the map tools move to a second row.
 
 - **Home / Pan / Zoom**: reset the view, drag the map, zoom to a rectangle.
-- **Colour scale**: each entry shows its colours. `magrainbow` is the default for
-  anomalies; `RdBu_r` is the default for derivatives and residuals.
+- **Colour scale**: each entry shows its colours. `viridis` is the default for
+  anomalies and `RdBu_r` for derivatives and residuals. Both are perceptually
+  uniform: equal steps in value look like equal steps in colour. The rainbows
+  (`magrainbow`, `turbo`) are kept for comparing with published aeromagnetic maps,
+  which mostly use them, but their brightness jumps around yellow and cyan, and
+  the eye reads those jumps as edges that are not in the data (Crameri et al.,
+  2020).
 - **Display** menu:
   - colour stretch: histogram equalisation (default), linear, or symmetric about
     zero;

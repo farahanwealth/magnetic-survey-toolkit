@@ -150,6 +150,15 @@ REFERENCES: dict[str, dict[str, str]] = {
                    "Counties, New Mexico, and Costilla County, Colorado. U.S. Geological Survey Open-File Report "
                    "2006-1170. https://pubs.usgs.gov/of/2006/1170/",
                    "used_for": "Real raw line data processed end to end (validation)", "verified": "web"},
+    "Crameri2020": {"citation": "Crameri, F., Shephard, G. E., & Heron, P. J. (2020). The misuse of colour in "
+                    "science communication. Nature Communications, 11, 5444. doi:10.1038/s41467-020-19160-7",
+                    "used_for": "Perceptually uniform default colour map; rainbow maps kept only for comparison",
+                    "verified": "standard"},
+    "GA2023Yathong": {"citation": "Geoscience Australia (2023). Yathong Magnetic Gradient and Radiometric Survey, "
+                      "NSW, 2023, (P5023), Magnetic Line Data - Reduced. eCat 149221. "
+                      "http://pid.geoscience.gov.au/dataset/ga/149221",
+                      "used_for": "Real line data of 24 million records: large-file import, levelling compared with "
+                                  "the contractor's (validation)", "verified": "web"},
     "Harmonica": {"citation": "Fatiando a Terra Project et al. Harmonica: forward modelling, inversion and "
                   "processing of gravity and magnetic data (v0.7). https://www.fatiando.org/harmonica",
                   "used_for": "Independent test oracle (prism, dipole, FFT filters)", "verified": "oracle"},
