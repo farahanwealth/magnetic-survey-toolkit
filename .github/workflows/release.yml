@@ -22,11 +22,8 @@ jobs:
         with:
           python-version: "3.13"
       - name: The tag must match the package version
-        # in Python alone: a shell would keep the \r of Windows line ends in the printed version
-        run: >-
-          python -c "import os, sys; sys.path.insert(0, 'src');
-          from magsurvey._version import __version__ as v; t = os.environ['GITHUB_REF_NAME'];
-          print(f'tag {t}, version {v}'); sys.exit(0 if t == 'v' + v else 'The tag does not match the version')"
+        # reads the version file without importing the package: nothing is installed yet
+        run: python packaging/check_tag.py
       - name: Install the application's dependencies only
         run: |
           python -m pip install --upgrade pip
