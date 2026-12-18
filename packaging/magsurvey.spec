@@ -29,11 +29,41 @@ datas = collect_data_files("magsurvey", includes=["corrections/data/*"])
 for _pkg in ("rasterio", "pyogrio"):
     hidden += collect_submodules(_pkg)
     datas += collect_data_files(_pkg)
+# The GPU 3D view: PyVista and its Qt widget. PyVista loads VTK classes lazily, by
+# name, and its type hints import `vtkmodules.all`, so PyInstaller would bundle all of
+# VTK (156 modules, about 250 MB). VTK_USED are the modules the 3D view loaded while
+# every view, contours, spheres, labels, colour bars, picking and export were
+# exercised (packaging/vtk_modules.py lists them again after an upgrade), plus a few
+# light ones as a margin; the others are left out.
+VTK_USED = {
+    "vtkChartsCore", "vtkCommonColor", "vtkCommonCore", "vtkCommonDataModel", "vtkCommonExecutionModel",
+    "vtkCommonMath", "vtkCommonMisc", "vtkCommonSystem", "vtkCommonTransforms", "vtkFiltersCore",
+    "vtkFiltersGeneral", "vtkFiltersGeometry", "vtkFiltersPython", "vtkFiltersSources", "vtkIOCore", "vtkIOImage",
+    "vtkImagingCore", "vtkImagingMath", "vtkImagingSources", "vtkInteractionStyle", "vtkInteractionWidgets",
+    "vtkParallelCore", "vtkPythonContext2D", "vtkRenderingAnnotation", "vtkRenderingContext2D",
+    "vtkRenderingContextOpenGL2", "vtkRenderingCore", "vtkRenderingFreeType", "vtkRenderingHyperTreeGrid",
+    "vtkRenderingLabel", "vtkRenderingMatplotlib", "vtkRenderingOpenGL2", "vtkRenderingUI", "vtkRenderingVolume",
+    "vtkRenderingVolumeOpenGL2", "vtkViewsContext2D", "vtkViewsCore",
+    # margin: light modules that other PyVista filters may load
+    "vtkCommonComputationalGeometry", "vtkFiltersExtraction", "vtkFiltersModeling", "vtkFiltersHybrid",
+    "vtkFiltersTexture", "vtkFiltersPoints", "vtkFiltersStatistics", "vtkFiltersHyperTree", "vtkImagingGeneral",
+    "vtkImagingColor", "vtkImagingHybrid", "vtkIOLegacy", "vtkIOXML", "vtkIOXMLParser", "vtkCommonPython",
+}
+import vtkmodules  # noqa: E402
+
+_vtk_dir = Path(vtkmodules.__file__).parent
+_vtk_all = {f.name.split(".")[0] for f in _vtk_dir.glob("vtk*.pyd")}
+hidden += ["pyvistaqt", "vtkmodules.qt.QVTKRenderWindowInteractor"] + [f"vtkmodules.{m}" for m in sorted(VTK_USED)
+                                                                       if m in _vtk_all]
+vtk_excludes = [f"vtkmodules.{m}" for m in sorted(_vtk_all - VTK_USED)] + ["vtkmodules.all", "vtk"]
 # Development tools and test oracles are not part of the application.
 excludes = ["pytest", "_pytest", "harmonica", "ppigrf", "xrft", "xarray", "numba", "llvmlite", "IPython",
             "jupyter", "notebook", "tkinter", "PyQt5", "PyQt6", "PySide2", "ruff", "PyInstaller",
             # optional back ends that SciPy and pandas can use but the toolkit does not
-            "dask", "distributed", "torch", "jax", "tensorflow", "cupy"]
+            "dask", "distributed", "torch", "jax", "tensorflow", "cupy",
+            # PyVista's notebook and web back ends
+            "trame", "trame_vtk", "trame_vuetify", "trame_client", "trame_server", "ipywidgets", "jupyter_server_proxy",
+            "nest_asyncio"] + vtk_excludes
 
 
 def analysis(script):

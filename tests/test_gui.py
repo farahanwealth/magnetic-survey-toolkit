@@ -456,3 +456,95 @@ def test_import_dialog_chooses_the_columns_to_import(app, tmp_path):
     ds, _ = read_table(d.spec())
     assert set(ds.data.columns) - {"_source_line"} == roles | {"TAG"}
     d.close()
+
+
+def test_3d_view_draws_relief_euler_depths_and_survey_heights(app, airborne_project, tmp_path):
+    """The 3D tab draws a grid as relief; with Euler results made from the grid it
+    also offers the depth view, and an Euler dataset opens straight in it. A grid
+    without Euler results offers the relief only, a survey its readings, and a
+    dataset without positions a message (it must never break the selection)."""
+    from PySide6.QtCore import Qt
+
+    import magsurvey.gui.main_window as mw
+    from magsurvey.core.dataset import ColumnRoles, DatasetMeta, FieldKind, SurveyDataset
+    import pandas as pd
+
+    from magsurvey.gui.widgets.view3d import READINGS, RELIEF, SCENE
+
+    p, imp, g = airborne_project
+    eu = p.run("interpretation.euler", {"grid": g.id}, {"structural_index": 3.0, "window": 10,
+                                                        "observation_height": 80.0}).output
+    plain = p.run("transforms.upward_continuation", {"grid": g.id}, {"height": 100.0}).output
+    base = SurveyDataset(data=pd.DataFrame({"t": pd.date_range("2024-01-01", periods=5, freq="min"),
+                                            "F": [48000.0, 48001.0, 48002.0, 48001.0, 48000.0]}),
+                         roles=ColumnRoles(time="t", field="F"),
+                         meta=DatasetMeta(name="base", field_kind=FieldKind.TOTAL_FIELD))
+    w = mw.MainWindow()
+    w.set_project(Project.open(p.root))
+    w.show()
+    pump(app)
+
+    def select(did):
+        items = w.tree.findItems("*", Qt.MatchWildcard | Qt.MatchRecursive)
+        w.tree.setCurrentItem(next(i for i in items if i.data(0, Qt.UserRole) == did))
+        pump(app, 0.4)
+
+    select(g.id)
+    w.show_tab(5)
+    pump(app, 0.5)
+    v = w.view3d
+    modes = [v.mode.itemText(i) for i in range(v.mode.count())]
+    assert modes == [RELIEF, SCENE] and v.mode.isEnabled() and v.mode.currentText() == RELIEF
+    ax = v.fig.axes[0]
+    assert ax.name == "3d" and ax.collections  # the surface
+    assert v.exag.value() == 1.0 and "of the larger side" in v.hint.text()
+    # a rotated view keeps its angle when the colour map changes; the reset button restores the default
+    v.fig.axes[0].view_init(50, 10)
+    v.cmap.setCurrentText("cividis")
+    pump(app, 0.5)
+    ax3 = next(a for a in v.fig.axes if a.name == "3d")
+    assert (round(ax3.elev), round(ax3.azim)) == (50, 10)
+    v._reset_view()
+    ax3 = next(a for a in v.fig.axes if a.name == "3d")
+    assert (round(ax3.elev), round(ax3.azim)) == (35, -60)
+    v.mode.setCurrentText(SCENE)
+    pump(app, 0.6)
+    assert "Euler depth estimate" in v.hint.text() and "observation height (80" in v.hint.text()
+    assert v.exag.value() >= 1.0  # chosen so that the depths are readable, and stated in the hint
+    assert f"× {v.exag.value():g}" in v.hint.text()
+    out = tmp_path / "view.png"
+    v.export(str(out), dpi=60)  # print style, whatever the theme
+    assert out.stat().st_size > 5_000
+    select(eu.id)
+    assert v.mode.currentText() == SCENE and not v.mode.isEnabled()
+    select(plain.id)  # no Euler results: the relief only
+    assert [v.mode.itemText(i) for i in range(v.mode.count())] == [RELIEF] and not v.mode.isEnabled()
+    select(imp.id)  # a survey: its readings at their elevations (none mapped here: height 0, said so)
+    assert v.mode.currentText() == READINGS
+    assert v.fig.axes[0].name == "3d" and "No elevation column" in v.hint.text()
+    assert v.cmap.currentText() == mw.MapView.default_cmap(imp)
+    # a narrow window: the toolbar wraps instead of cutting the view's name
+    w.resize(1000, 700)
+    pump(app, 0.4)
+    assert v._two_rows  # (widths depend on the fonts installed; checked on screenshots)
+    # a dataset without positions: a message, no exception
+    v.show_dataset(base, None)
+    pump(app, 0.3)
+    assert not any(getattr(a, "name", "") == "3d" for a in v.fig.axes)
+    w.close()
+
+
+def test_results_dialog_shows_the_variogram_of_a_kriging(app, airborne_project):
+    from PySide6.QtWidgets import QTabWidget
+
+    from magsurvey.core.operations import get_operation
+    from magsurvey.gui.dialogs.results import ResultsDialog, Stat
+
+    p, imp, g = airborne_project
+    res = p.run("gridding.kriging", {"survey": imp.id}, {"cell_size": 100.0, "blank_distance": 300.0})
+    assert len(res.outputs) == 2
+    dlg = ResultsDialog(get_operation("gridding.kriging"), res)
+    assert len(dlg.findChildren(Stat)) == 4  # range, nugget, cross-validation error and calibration
+    tabs = dlg.findChild(QTabWidget)
+    assert "Variogram" in [tabs.tabText(i) for i in range(tabs.count())]
+    dlg.close()

@@ -38,9 +38,15 @@ recent projects. Once a project is open, the window has five parts:
   next. These are name, what the values are, lineage, size, unit, CRS and the
   corrections already applied (✓ Diurnal, ✓ Main field…). A warning button opens the
   scientific warnings recorded when the dataset was made.
-- **Map / Table / Profile / Details / History** (centre, Ctrl+1…5). *Details* shows
-  statistics, metadata and how the dataset was produced; *History* shows every step
-  in readable form (raw JSON one click away).
+- **Map / Table / Profile / Details / History / 3D** (centre, Ctrl+1…6). *Details*
+  shows statistics, metadata and how the dataset was produced; *History* shows every
+  step in readable form (raw JSON one click away). *3D* draws a grid as a lit
+  relief surface, a grid with the Euler depth estimates made from it, or a survey's
+  lines at their elevations. Drag to rotate, scroll to zoom, middle-drag to pan;
+  the status bar shows the value under the mouse. **View** turns the camera
+  (oblique, from above, from the south or west), *Contours* adds contour lines,
+  and the save button exports the view in print style. On a computer without
+  OpenGL 3.2 (some remote desktops) the tab uses a simpler view and says why.
 - **The operation panel** (right). For the selected dataset it first shows
   **Suggested next** steps, each with its reason and a priority (*Do first*,
   *Recommended*, *Optional*), then the operations of the current stage. Opening an
@@ -110,6 +116,13 @@ practise importing, do them yourself:
 9. **Corrections → IGRF field parameters**: note I ≈ 63.7°, D ≈ 5.0°.
 10. **Gridding → Grid survey data**: minimum curvature, cell 2.5–5 m, blanking 15 m.
     Note the blank strip where the base station had a gap: no data, no invented values.
+
+    *To compare:* **Grid by kriging (with uncertainty)** with the same cell size and
+    blanking. It makes two grids: the estimate, and the kriging standard deviation,
+    which is low on the walked lines and rises between them. The results window shows
+    the fitted variogram and the cross-validation; read the standard deviation as
+    calibrated only if the standardised errors have a standard deviation near 1.
+    **Analysis → Difference of two grids** shows where the two methods disagree.
 11. **Enhance → Reduction to the pole**. Select the grid: the first suggestion is
     *Reduce to the pole*, with I and D from step 9 pre-filled and labelled with the
     history step they came from. Had the inclination been below about 15°, the
@@ -118,6 +131,13 @@ practise importing, do them yourself:
     by ~10 m to limit noise amplification), and **Transforms → Vertical derivative**.
 13. **Interpretation → Euler deconvolution** on the RTP grid: SI = 3 (compact
     bodies), window 12, observation height 2 m. Try SI = 1 and compare depths.
+    Select the RTP grid and open the **3D** tab: *Depths below the grid* shows the
+    solutions as spheres under the grid, coloured by depth; choose one set (SI = 3
+    or SI = 1) or both in the box next to it, and point at a sphere to read its
+    depth in the status bar. The vertical exaggeration is chosen so that the depths
+    are readable, and stated; set it to 1 for true scale.
+
+    ![3D tab: Euler depth estimates below the RTP grid](images/gui_3d.png)
 14. **Interpretation → Edge detection** on the RTP grid.
 15. **Project → Interpretation notes…**: write *your* hypotheses. They appear in
     the report, separately from processing.
@@ -130,9 +150,13 @@ practise importing, do them yourself:
    comment and the `Line`/`Tie` tags. *What are the values?* **Anomaly**; CRS `EPSG:32633`.
 2. Grid it first (cell 50 m, blanking 300 m) and look at the corrugation parallel
    to the E–W lines.
-3. **Corrections → Tie-line levelling**: start with `ties_fixed_constant`, then
-   compare `network_least_squares`. The results window shows the crossover table and
-   per-line corrections; the RMS misfit falls from about 3.7 nT to about 0.2 nT.
+3. **Corrections → Tie-line levelling** with the default method, `network_robust`,
+   which adjusts the lines and the ties together. The results window shows the
+   crossover table and per-line corrections; the RMS misfit falls from about 3.7 nT
+   to about 0.2 nT. Then run it again with `ties_fixed_constant`: the misfit only
+   falls to about 1.1 nT. The example's tie lines have level errors of their own
+   (about 1 nT), and holding the ties fixed passes them into every line that crosses
+   them.
 4. Grid the levelled data. Run **Analysis → Difference of two grids** to see the
    removed level errors.
 5. Optionally run **Corrections → Microlevelling** (line azimuth 90°, line spacing
@@ -140,6 +164,18 @@ practise importing, do them yourself:
    are too aggressive. Consider an amplitude limit.
 6. **Analysis → Radially averaged power spectrum**: look for slope breaks and use
    the corresponding wavelength in **Regional–residual: wavelength filter**.
+7. *Two ways to the same field.* The example was flown at 80 m (the `Z` column).
+   - Run **Grid by equivalent sources (uses heights)** on the levelled data: cell
+     50 m, blanking 300 m, grid height 200 m.
+   - Run **Enhance → Upward continuation** by 120 m on the levelled minimum-curvature
+     grid.
+
+   These are independent routes to the field at 200 m: a fitted source layer, and a
+   Fourier-domain filter. Compare them with **Analysis → Difference of two grids**.
+   Inside the survey they agree to within about 0.7 nT. Near the edges they differ by
+   up to a few nT, where the Fourier transform's edge treatment and the edge of the
+   source layer both matter. The operation also reports that it widened the source
+   spacing to stay within 4 000 sources.
 
 ## 3. A grid delivered as X, Y, Z points
 

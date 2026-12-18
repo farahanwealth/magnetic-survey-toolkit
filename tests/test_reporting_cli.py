@@ -69,4 +69,4 @@ def test_selftest_command_checks_an_installation(capsys):
 
     assert main(["selftest", "--no-gui"]) == 0
     out = capsys.readouterr().out
-    assert "6 of 6 checks passed." in out and "FAIL" not in out
+    assert "8 of 8 checks passed." in out and "FAIL" not in out

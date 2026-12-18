@@ -31,8 +31,25 @@ and run:
 
     magsurvey.exe selftest
 
-It runs a small processing chain on synthetic data and opens the interface off
-screen. It should end with "7 of 7 checks passed."
+It runs a small processing chain on synthetic data, draws the 3D views and opens
+the interface off screen. It should end with "9 of 9 checks passed."
+
+
+The 3D view
+-----------
+The 3D tab is drawn on the graphics card and needs OpenGL 3.2 or later, which
+almost every Windows computer has. Where it is missing (for example over some
+remote-desktop connections), the tab uses a simpler view and says why. To check:
+
+    magsurvey.exe probe-3d
+
+prints "opengl 1" when the graphics card can be used, and
+
+    magsurvey.exe selftest --screen
+
+opens the program for a moment and checks that the 3D tab starts on the graphics
+card. To always use the simpler view, set the environment variable
+MAGSURVEY_3D=simple before starting.
 
 
 The command line
@@ -47,7 +64,7 @@ magsurvey.exe is the command-line program:
 Requirements
 ------------
 64-bit Windows 10 or 11. 8 GB of memory is enough for most surveys; a survey of
-tens of millions of records needs 16 GB.
+tens of millions of records needs 16 GB. The unzipped folder takes about 800 MB.
 
 
 Removing it

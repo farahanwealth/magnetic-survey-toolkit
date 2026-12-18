@@ -46,8 +46,14 @@ Still open:
 - Levelling with a level error that changes along a tie (piecewise or trend per tie);
   `network_robust` limits its damage but does not model it.
 - Grid colour/stretch presets per field kind; contour labels; profile export.
+- ~~A 3-D view~~ (relief, Euler depths below their grid, readings at their
+  elevations), drawn on the GPU with PyVista/VTK. Still open: showing several
+  grids together (e.g. a relief coloured by another grid), forward-model bodies in
+  the depth view, and export of the scene for ParaView.
 - A user-testing session with geophysics students on the redesigned interface
-  (workflow rail, next-step guidance, Learn notes), and usability fixes.
+  (workflow rail, next-step guidance, Learn notes), and usability fixes. The kit
+  (facilitator guide, tasks, observation log, questionnaire) is ready in
+  [user_testing/](user_testing/README.md); the sessions are still to be run.
 - Interface: keyboard navigation and screen-reader review (WCAG-style), a guided
   first-run tour, and a log of declined suggestions in the report.
 
@@ -60,10 +66,16 @@ Still open:
 
 ## 0.4 — advanced processing
 
-- Equivalent-source gridding and processing (optional Harmonica back-end) for
-  irregular data and variable observation heights.
+- ~~Equivalent-source gridding~~ for irregular data and variable observation
+  heights: done, with a dense solver (up to 4 000 sources), checked against
+  Harmonica. Still open: **gradient-boosted equivalent sources** (Soler & Uieda,
+  2021) for large surveys without a coarser source spacing, and processing with the
+  sources (reduction to the pole and derivatives computed from them).
 - Bi-directional gridding for very anisotropic line data; trend enforcement.
-- Optional kriging (PyKrige) with variogram tools.
+- ~~Kriging with variogram tools~~: ordinary kriging with a fitted variogram,
+  cross-validation and a standard-deviation grid, checked against PyKrige. Still
+  open: anisotropic variograms, universal kriging (a trend in the model) and
+  validation on a real irregular ground survey.
 - Grid merging/suturing.
 - Magnetic gradiometer data (vertical/horizontal gradients).
 

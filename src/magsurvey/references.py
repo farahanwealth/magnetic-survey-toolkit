@@ -164,6 +164,34 @@ REFERENCES: dict[str, dict[str, str]] = {
                   "used_for": "Independent test oracle (prism, dipole, FFT filters)", "verified": "oracle"},
     "ppigrf": {"citation": "Laundal, K. M. ppigrf: Pure Python IGRF (v2.1). https://github.com/IAGA-VMOD/ppigrf",
                "used_for": "Independent test oracle (IGRF-14)", "verified": "oracle"},
+    "PyKrige": {"citation": "Murphy, B., Yurchak, R., Müller, S., et al. PyKrige: kriging toolkit for Python "
+                            "(v1.7). https://github.com/GeoStat-Framework/PyKrige",
+                "used_for": "Independent test oracle (ordinary kriging estimates and variances; variogram model "
+                            "conventions)", "verified": "oracle"},
+    "SullivanKaszynski2019": {"citation": "Sullivan, C. B., & Kaszynski, A. A. (2019). PyVista: 3D plotting and "
+                                          "mesh analysis through a streamlined interface for the Visualization "
+                                          "Toolkit (VTK). Journal of Open Source Software, 4(37), 1450.",
+                              "used_for": "The GPU 3D view (rendering with VTK)", "verified": "standard"},
+    "Matheron1963": {"citation": "Matheron, G. (1963). Principles of geostatistics. Economic Geology, 58(8), "
+                                 "1246–1266.",
+                     "used_for": "Kriging; the semivariogram and its estimator", "verified": "standard"},
+    "Cressie1985": {"citation": "Cressie, N. (1985). Fitting variogram models by weighted least squares. "
+                                "Mathematical Geology, 17(5), 563–586.",
+                    "used_for": "Weighted least-squares variogram fitting", "verified": "standard"},
+    "IsaaksSrivastava1989": {"citation": "Isaaks, E. H., & Srivastava, R. M. (1989). An Introduction to Applied "
+                                         "Geostatistics. Oxford University Press.",
+                             "used_for": "Ordinary kriging equations and variance; search neighbourhoods; "
+                                         "cross-validation", "verified": "standard"},
+    "Dampney1969": {"citation": "Dampney, C. N. G. (1969). The equivalent source technique. Geophysics, 34(1), "
+                                "39–53.",
+                    "used_for": "Equivalent-source gridding", "verified": "standard"},
+    "Cordell1992": {"citation": "Cordell, L. (1992). A scattered equivalent-source method for interpolation and "
+                                "gridding of potential-field data in three dimensions. Geophysics, 57(4), 629–636.",
+                    "used_for": "Equivalent sources for scattered data at different heights", "verified": "standard"},
+    "SolerUieda2021": {"citation": "Soler, S. R., & Uieda, L. (2021). Gradient-boosted equivalent sources. "
+                                   "Geophysical Journal International, 227(3), 1768–1783.",
+                       "used_for": "Block-averaged sources; damping by cross-validation; limits of dense solvers",
+                       "verified": "standard"},
 }
 
 

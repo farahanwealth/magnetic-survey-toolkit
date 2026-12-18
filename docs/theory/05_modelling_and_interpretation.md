@@ -103,3 +103,77 @@ Try these with `modelling.synthetic_grid`:
 3. Grid a synthetic line survey with each method and use `analysis.grid_difference`
    against the directly computed grid.
 4. Continue a model grid down past the source top, and watch it fail.
+5. Grid a draped synthetic survey (readings at different heights) with minimum
+   curvature and with equivalent sources, and compare both with the model's field
+   computed at one height.
+
+## 5.6 3D views
+
+Code: `viz/vtk3d.py` (GPU view) and `viz/scene3d.py` (simple view); in the
+program, the **3D** tab (Ctrl+6).
+
+**Two engines, the same views.** Where the graphics driver offers OpenGL 3.2 or
+later (almost every computer made in the last ten years), the 3D tab is drawn on
+the graphics card with PyVista and VTK (Sullivan & Kaszynski, 2019):
+
+- surfaces are lit and shaded, and hidden parts are really hidden;
+- rotation, zoom and pan are smooth (drag, scroll wheel, middle button);
+- the value under the mouse is shown in the status bar: the grid value, the depth
+  of an Euler solution, or the reading of a survey line;
+- grids are drawn at up to 800 nodes a side;
+- **View** turns the camera to oblique, from above (map view), from the south
+  or from the west; *Contours* draws contour lines on the relief.
+
+Where it does not, for example on a remote desktop without OpenGL, the tab uses a
+simpler matplotlib view and says why. `MAGSURVEY_3D=simple` forces the simple
+view. Whether OpenGL works is checked in a separate process, because some
+drivers abort the program that tries instead of reporting an error.
+
+**Why look in 3D.** A map shows the field in colour. Two other questions are
+easier to answer in 3D:
+
+- **How is the field shaped?** In the **relief** view the height of the surface is
+  the field value, coloured as on the map. Peaks, troughs, the steepness of flanks
+  and the asymmetry of anomalies stand out.
+- **Where are the sources?** In the **depth** view the grid is a coloured plane at
+  its observation height, and the Euler depth estimates made from it hang below at
+  their depths. Clusters show where several windows agree; scattered points are
+  usually noise.
+
+A survey's readings can also be shown at their elevations. That checks a drape
+flight or a ground survey over topography: where were the readings actually taken?
+
+**The two vertical axes are never mixed.** In the relief view the vertical axis is
+in nT. Its scale is arbitrary, and *Vertical × 1* makes the field's range 35 % of
+the larger side. In the depth view everything is in metres, and × 1 is true scale.
+A depth estimate and a field value cannot share an axis, so the program does not
+draw them together.
+
+At true scale, depths of tens of metres under a survey hundreds of metres wide
+look flat. The depth and elevation views therefore open with an exaggeration that
+makes the depths about 30 % (elevations about 15 %) of the larger side, rounded to
+a simple value. The value in use is shown in the box and in the line below the
+figure; set it to 1 to see true scale.
+
+**What to keep in mind.**
+
+- **Exaggeration changes the impression, not the data.** A gentle anomaly looks
+  dramatic at × 5. State the exaggeration when you show a 3D figure.
+- **Each Euler depth assumes its structural index.** The same anomaly gives
+  shallower depths with a smaller index. The legend names the index of each set.
+- **Grids are thinned for drawing.** Larger grids are averaged in blocks, to 800
+  nodes a side in the GPU view and 160 in the simple view, so very short
+  wavelengths may not show in 3D; the map is not affected.
+- **The vertical exaggeration scales the drawing, not the labels.** The axes are
+  labelled with true values (nT, or metres), at round numbers.
+- **The simple view draws hidden parts approximately.** matplotlib draws each
+  object as a whole, back to front, not point by point; the grid plane is
+  therefore drawn semi-transparent above the depth estimates. The GPU view hides
+  them properly.
+
+**Common mistakes.**
+
+- Reading the relief view as topography. It shows the field, not the ground.
+- Comparing two relief figures drawn with different exaggerations or colour
+  stretches.
+- Taking every Euler point as a source. Look for clusters, and compare indices.

@@ -280,6 +280,16 @@ are found by exact segment intersection, with values interpolated along each lin
 | `network_least_squares` | offsets c for all lines **and** ties: c_line − c_tie = δ, with mean tie offset 0 | constant level errors |
 | `network_robust` | the same network, solved with Huber weights | constant level errors, except at a minority of crossovers |
 
+**Which method by default.** `network_robust` is the default. Holding the ties fixed
+assumes that the ties are right, and on both real surveys checked so far they were
+not: on Santa Fe East three ties were 180 nT off, and on Yathong the contractor
+moved its ties by up to 4.5 nT relative to each other (see the two lessons below).
+The robust network repairs errors on the ties and also resists the few crossovers
+that disagree with the rest. On the synthetic tests it is exact wherever least
+squares is, and better where a tie's error changes along its length. Choose a
+ties-fixed method only when the ties are known to be right, for example when they
+were levelled to a reference beforehand.
+
 **The robust network.** Least squares lets every crossover pull with a force that
 grows with its misfit. A few bad crossovers (a spike at a crossing, or a level
 error that changes along a tie) can then shift whole lines. `network_robust`
@@ -312,6 +322,10 @@ weight, so you can see which crossovers were down-weighted and why.
 - A level error that changes along a tie is not modelled. `network_robust` limits
   its damage to the lines but leaves it on the tie.
 - The absolute level is unrecoverable.
+- If no line or tie joins two groups of lines (two survey blocks with their own
+  ties, say), no crossover says how their levels compare. The network methods level
+  each group within itself, but the offset between the groups is arbitrary. The
+  operation counts the separate networks and warns when there is more than one.
 
 **Common mistakes:**
 
@@ -333,6 +347,10 @@ weight, so you can see which crossovers were down-weighted and why.
 - A tie 60 nT out over its last two crossovers: least squares shifts those two
   lines by more than 5 nT; `network_robust` levels every line to within 0.05 nT
   and gives the two crossovers weights below 0.05.
+- ±5 nT errors on the ties as well as the lines: both network methods level
+  every line exactly; `ties_fixed_constant` leaves errors with a std of 0.8 nT.
+- Two survey blocks that no line or tie joins: each is levelled exactly within
+  itself, and the operation warns that their relative level is not fixed.
 
 ### Lesson from real data: the USGS Santa Fe East survey
 

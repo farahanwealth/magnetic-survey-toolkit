@@ -32,11 +32,12 @@ survey data** — with complete processing provenance and validated algorithms.
 | Import | CSV/TXT/XYZ (delimiter and header sniffing; Geosoft-style `Line`/`Tie` tags; malformed, missing, non-numeric, duplicate and sentinel reporting; unit conversion; time zones and midnight rollover); **ASEG-GDF2** line data (`.dfn` definitions; files of tens of millions of records read in chunks, chosen columns only); **IAGA-2002** observatory files; GeoTIFF, ESRI ASCII and Surfer ASCII grids (GDAL); a check of the declared CRS against the file's own longitude/latitude, down to datum offsets of a metre |
 | QC | Spikes (median-of-3 residual, Hampel), fourth-difference noise (with the rounding floor of the values), duplicates, gaps, sampling intervals, time reversals, GPS speed, missing GPS fixes at (0, 0), line identification and line/tie classification — flags only, nothing deleted |
 | Corrections | Diurnal (base station, observatory or a base column; explicit datum, no extrapolation); drift from base loops; lag (parallax); IGRF-14 main-field removal; tie-line levelling (4 methods including robust network adjustment; crossover and per-tie tables); microlevelling |
-| Gridding | Minimum curvature with tension, linear, cubic, IDW, nearest; automatic cell-size suggestion; blanking by distance to data; traverse lines only |
+| Gridding | Minimum curvature with tension, linear, cubic, IDW, nearest; **ordinary kriging** with a fitted variogram, cross-validation and a standard-deviation grid; **equivalent sources** that use the readings' heights and grid at any height; automatic cell-size suggestion; blanking by distance to data; traverse lines only |
 | Transforms | ∂/∂x, ∂/∂y, vertical derivatives, THD, analytic signal, tilt, tilt-THD, theta map; upward and stabilised downward continuation; RTP (with pseudo-inclination option), RTE; Butterworth/Gaussian low-, high- and band-pass; directional filter; regional–residual (robust polynomial, continuation, wavelength) |
 | Analysis | Radially averaged power spectrum and spectral depth; grid differences; profiles; grid sampling |
 | Interpretation aids | Euler deconvolution; horizontal-gradient maxima (edge detection) |
 | Modelling | Dipole, sphere, prism, block, dipping dyke, sill, fault step; synthetic surveys and grids (labelled SYNTHETIC) |
+| Visualisation | Maps (colour, contours, shaded relief, perceptually uniform colour maps), line and grid profiles, comparison views; **3D views** on the graphics card (PyVista/VTK): a grid as lit relief, Euler depth estimates below their grid, a survey's lines at their elevations, with the value under the mouse |
 | Output | CSV + JSON metadata, Geosoft-style XYZ, GeoPackage, GeoTIFF/ASC/GRD, PNG/SVG/PDF figures, HTML and PDF processing reports, replayable recipes |
 
 ## Download the Windows application
@@ -123,7 +124,7 @@ node-registered with row 0 at the south. Details: [docs/theory/conventions.md](d
 
 ## Validation
 
-Validation covers 281 automated tests. Highlights from measured results:
+Validation covers 315 automated tests. Highlights from measured results:
 
 - Prism model vs Harmonica: agreement to 1e-14.
 - Vertical derivative, upward continuation and RTP vs analytical fields: errors below 1% of peak.
@@ -146,7 +147,7 @@ See [docs/VALIDATION.md](docs/VALIDATION.md) for every test, tolerance and justi
 
 - [Phase 0 assessment, architecture and risk register](docs/PHASE0_ASSESSMENT.md)
 - [Theory notes](docs/theory/) — one per module, written for geophysics students
-- [User guide](docs/USER_GUIDE.md) · [Validation](docs/VALIDATION.md) · [References](docs/REFERENCES.md) · [Roadmap](docs/ROADMAP.md)
+- [User guide](docs/USER_GUIDE.md) · [Validation](docs/VALIDATION.md) · [References](docs/REFERENCES.md) · [Roadmap](docs/ROADMAP.md) · [User testing](docs/user_testing/README.md)
 
 ## Scientific responsibility
 

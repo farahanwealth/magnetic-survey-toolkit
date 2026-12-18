@@ -37,6 +37,10 @@ Assumptions & limitations
 * Differences in flying height between line and tie at a crossover are not
   modelled.
 * Levelling cannot recover a common (absolute) level; only relative levels.
+* If no line or tie joins two groups of lines (``network_parts`` > 1 in the
+  report), the crossovers say nothing about the level of one group relative to
+  the other. A network adjustment levels each group within itself, but the
+  offset between them is arbitrary.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from scipy.sparse import coo_matrix, diags
+from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import lsqr
 
 from magsurvey.qc.lines import along_line_distance, line_groups
@@ -178,8 +183,21 @@ def find_crossovers(x, y, values, line_ids, line_type: dict) -> pd.DataFrame:
     return out
 
 
+def network_parts(xo: pd.DataFrame) -> int:
+    """Number of separate networks the crossovers form: groups of lines and ties
+    joined by crossovers, with no crossover between one group and another."""
+    if len(xo) == 0:
+        return 0
+    names = pd.unique(pd.concat([xo.line, xo.tie], ignore_index=True))
+    col = {k: i for i, k in enumerate(names)}
+    rows = np.array([col[k] for k in xo.line])
+    cols = np.array([col[k] for k in xo.tie])
+    graph = coo_matrix((np.ones(rows.size), (rows, cols)), shape=(len(names), len(names)))
+    return int(connected_components(graph, directed=False)[0])
+
+
 def level_lines(
-    x, y, values, line_ids, line_type: dict, method: str = "ties_fixed_constant",
+    x, y, values, line_ids, line_type: dict, method: str = "network_robust",
 ) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame, dict]:
     """Return (levelled_values, crossovers, per-line corrections table, report)."""
     if method not in METHODS:
@@ -191,7 +209,8 @@ def level_lines(
     correction = np.zeros(v.size)
     rows = []
     report: dict = {"method": method, "crossovers": int(len(xo)),
-                    "crossovers_skipped_in_gaps": int(xo.attrs.get("skipped_in_gaps", 0))}
+                    "crossovers_skipped_in_gaps": int(xo.attrs.get("skipped_in_gaps", 0)),
+                    "network_parts": network_parts(xo)}
     if len(xo) == 0:
         report["warning"] = "No crossovers found: check line/tie classification."
         return v.copy(), xo, pd.DataFrame(columns=["line", "type", "n_crossovers", "correction"]), report

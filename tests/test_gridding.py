@@ -113,6 +113,14 @@ def test_accuracy_against_truth():
         ok = inner & np.isfinite(g)
         rms = np.sqrt(np.mean((g - truth)[ok] ** 2))
         assert rms < lim, f"{m}: rms {rms:.2f} nT"
+    # kriging (1.22 nT measured) and equivalent sources (1.12 nT) on the same grid
+    from magsurvey.core.operations import run_operation
+
+    for op, extra, lim in (("gridding.kriging", {}, 1.9), ("gridding.equivalent_sources", {"source_spacing": 50.0}, 1.7)):
+        g = run_operation(op, {"survey": ds}, {"cell_size": 25.0, "blank_distance": 100.0, **extra}).outputs[0].values
+        ok = inner & np.isfinite(g)
+        rms = np.sqrt(np.mean((g - truth)[ok] ** 2))
+        assert rms < lim, f"{op}: rms {rms:.2f} nT"
 
 
 def test_grid_traverse_lines_only():

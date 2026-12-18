@@ -254,6 +254,54 @@ def cmd_selftest(a):
             raise RuntimeError("the reduced-to-pole grid is empty")
         return f"QC, diurnal, IGRF-14, gridding ({g.nx} x {g.ny}), reduction to the pole"
 
+    def advanced():
+        from matplotlib.figure import Figure
+
+        from magsurvey.viz.scene3d import plot_relief
+
+        p, an = state["p"], state["anomaly"]
+        k = p.run("gridding.kriging", {"survey": an.id}, {"cell_size": 10.0, "blank_distance": 20.0})
+        e = p.run("gridding.equivalent_sources", {"survey": an.id}, {"cell_size": 10.0, "blank_distance": 20.0})
+        for r in (k, e):
+            if not np.isfinite(r.outputs[0].values).any():
+                raise RuntimeError(f"the {r.step.operation} grid is empty")
+        fig = Figure(figsize=(5, 4))
+        plot_relief(fig.add_subplot(111, projection="3d"), state["grid"])
+        fig.savefig(work / "relief.png", dpi=60)
+        return (f"kriging ({k.report['variogram_model']} variogram), equivalent sources "
+                f"({e.report['sources']} sources), 3D relief drawn")
+
+    def gpu3d():
+        from magsurvey.viz.vtk3d import opengl_available
+
+        ok, why = opengl_available()
+        if not ok:
+            return f"the simple 3D view will be used here: {why}"
+        import pyvista as pv
+
+        from magsurvey.viz import vtk3d
+        from magsurvey.viz.maps import MapStyle
+
+        g, an = state["grid"], state["anomaly"]
+        x0, y0 = g.x0 + g.dx * g.nx / 2, g.y0 + g.dy * g.ny / 2
+        depths = {"test": (np.array([x0, x0 + 20.0]), np.array([y0, y0 - 15.0]), np.array([12.0, 25.0]))}
+        views = (("relief", lambda pl: vtk3d.draw_relief(pl, g, MapStyle(), contours=True)),
+                 ("depths", lambda pl: vtk3d.draw_depths(pl, g, 2.0, depths, MapStyle(), exaggeration=3.0)),
+                 ("readings", lambda pl: vtk3d.draw_readings(pl, an, MapStyle(), exaggeration=10.0)))
+        for name, draw in views:  # every view, so that a missing VTK module shows up here
+            pl = pv.Plotter(off_screen=True, window_size=(400, 300))
+            try:
+                scene = draw(pl)
+                vtk3d.set_camera(pl, "oblique", scene.fit_points, scene.reserve_bottom)
+                img = pl.screenshot(str(work / f"gpu_{name}.png"), return_img=True)
+                w, h = pl.renderer.GetSize()
+                vtk3d.pick(pl.renderer, scene, w // 2, h // 2)
+            finally:
+                pl.close()
+            if float(img.std()) < 5:
+                raise RuntimeError(f"the GPU 3D view drew nothing ({name})")
+        return "relief, depths and readings drawn on the GPU (OpenGL)"
+
     def geotiff():
         from magsurvey.io.grids import read_raster, write_raster
 
@@ -290,7 +338,8 @@ def cmd_selftest(a):
         return f"HTML {html.stat().st_size:,} bytes, PDF {pdf.stat().st_size:,} bytes"
 
     def gui():
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        if not a.screen:
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from magsurvey.gui.app import create_app
         from magsurvey.gui.main_window import MainWindow
         from magsurvey.project import Project
@@ -306,16 +355,32 @@ def cmd_selftest(a):
             time.sleep(0.01)
         shot = work / "window.png"
         w.grab().save(str(shot))
+        detail = ""
+        if a.screen:  # open the 3D tab on the real screen: the GPU view must start
+            w.show_tab(5)
+            for _ in range(150):
+                app.processEvents()
+                time.sleep(0.01)
+            v = w.view3d
+            if v.engine != "gpu":
+                detail = f"; 3D tab: simple view ({getattr(v, '_simple_reason', 'unknown reason')})"
+            elif not v.gpu.renderer.actors:
+                raise RuntimeError("the GPU 3D view started but drew nothing")
+            else:
+                detail = "; 3D tab: GPU view drawn"
         w.close()
         if not shot.is_file() or shot.stat().st_size < 10_000:
             raise RuntimeError("the window did not render")
-        return f"main window rendered off screen ({os.environ['QT_QPA_PLATFORM']})"
+        where = "on screen" if a.screen else f"off screen ({os.environ.get('QT_QPA_PLATFORM', '')})"
+        return f"main window rendered {where}{detail}"
 
     print(f"magsurvey {__version__} self-test, working in {work}", flush=True)
     check("example project", example)
     if "p" in state:
         check("processing chain", chain)
     if "grid" in state:
+        check("kriging, equivalent sources, 3D", advanced)
+        check("GPU 3D view", gpu3d)
         check("GeoTIFF export", geotiff)
         check("GeoPackage export", geopackage)
     check("ASEG-GDF2 import", gdf2)
@@ -398,8 +463,30 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("selftest", help="check the installation on synthetic data")
     s.add_argument("--no-gui", action="store_true", help="skip opening the interface")
     s.add_argument("--keep", action="store_true", help="keep the files it writes")
+    s.add_argument("--screen", action="store_true",
+                   help="open the interface on the screen and check the GPU 3D view (a window appears briefly)")
     s.set_defaults(func=cmd_selftest)
+    s = sub.add_parser("probe-3d", help="check whether the GPU 3D view (OpenGL 3.2) can be used on this computer")
+    s.set_defaults(func=cmd_probe_3d)
     return ap
+
+
+def cmd_probe_3d(a):
+    """Print 'opengl 1' if VTK can render here, else 'opengl 0' and the reason.
+    Run in a separate process by the interface: a driver without OpenGL 3.2 may
+    abort the process instead of raising an error."""
+    try:
+        import vtkmodules.vtkRenderingOpenGL2  # noqa: F401
+        from vtkmodules.vtkRenderingCore import vtkRenderWindow
+    except Exception as exc:  # noqa: BLE001
+        print(f"opengl 0 PyVista/VTK is not available ({type(exc).__name__})")
+        return 0
+    w = vtkRenderWindow()
+    w.SetOffScreenRendering(1)
+    ok = bool(w.SupportsOpenGL())
+    w.Finalize()
+    print("opengl 1" if ok else "opengl 0 the graphics driver does not offer OpenGL 3.2")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

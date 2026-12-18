@@ -60,6 +60,7 @@ PATHS: dict[str, str] = {
     "keyboard": '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M10.5 10h.01M14 10h.01M17.5 10h.01M8 14h8"/>',
     "reset": '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4.5v4h4"/>',
     "sliders": '<path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/>',
+    "relief": '<path d="M3 18l5.5-8 3.5 5 2.5-3.5L21 18z"/><path d="M3 21h18"/>',
 }
 
 

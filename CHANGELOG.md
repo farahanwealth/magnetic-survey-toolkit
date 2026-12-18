@@ -3,6 +3,55 @@
 All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/);
 versioning: [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed — levelling
+- **The default tie-line levelling method is now `network_robust`** (it was `ties_fixed_constant`).
+  Holding the ties fixed assumes they are right; on both real surveys validated so far they were not
+  (Santa Fe East: three ties 180 nT off; Yathong: ties moved by up to 4.5 nT relative to each other),
+  and every error on a tie went into the lines that cross it. The robust network adjusts the ties as
+  well and resists crossovers that disagree with the rest. Projects and recipes saved earlier are
+  not affected: every step records its method, so they replay as before.
+
+### Added — advanced interpolation and 3D views (completing Phase 3)
+- **Grid by kriging (with uncertainty)** (`gridding/kriging.py`). Ordinary kriging with a variogram
+  fitted by weighted least squares (Cressie, 1985); spherical, exponential or gaussian, or *auto*,
+  which keeps the model that cross-validates best. A quadrant search brings in neighbouring lines.
+  Produces the grid and a **kriging standard-deviation grid**, reports a leave-one-out
+  cross-validation, and warns when the uncertainty is not calibrated or the variogram has no sill.
+  The results window plots the variogram. Checked against PyKrige (same estimates and variances) and
+  on random fields with a known variogram (standardised errors with a standard deviation of 0.96–1.01).
+- **Grid by equivalent sources (uses heights)** (`gridding/eqsources.py`). Point sources below the
+  readings, fitted by damped least squares with the damping chosen by spatial-block
+  cross-validation, then evaluated on a grid at one chosen height. Readings taken at different heights
+  are put on one level, and a height above them gives upward continuation. Refuses the absolute total
+  field. Checked against Harmonica (identical to 2e-10 nT) and analytical fields: drape readings at
+  40–120 m gridded at 100 m with 0.14 nT RMS error, against 1.14 nT for minimum curvature.
+- **A 3D tab** (Ctrl+6): a grid as a lit relief surface; a grid with the Euler depth estimates made
+  from it, as spheres at their depths; a survey's lines at their elevations. Drawn on the graphics
+  card with PyVista/VTK (`viz/vtk3d.py`): smooth rotation, zoom and pan, the value under the mouse in
+  the status bar, camera presets, contours on the relief, axes labelled in true units at round
+  numbers, and export in print style. Where OpenGL 3.2 is missing, a simpler matplotlib view
+  (`viz/scene3d.py`) is used instead and the tab says why; the check runs in a separate process
+  (`magsurvey probe-3d`) so that a bad driver cannot take the program down.
+- `magsurvey selftest` also runs kriging, equivalent sources, the simple 3D drawing and, where
+  possible, the three GPU 3D views with picking (9 checks with the interface); `selftest --screen`
+  opens the program on the screen and checks that the 3D tab starts on the graphics card.
+- New optional dependency group `viz3d` (PyVista, pyvistaqt), included in the Windows application.
+  The build keeps only the 37 VTK modules the 3D view loads (plus a small margin), not all 156: the
+  zip grows from 235 MB to about 290 MB instead of 323 MB. `packaging/vtk_modules.py` lists them again
+  after an upgrade.
+- PyKrige joins the development extras as a test reference.
+
+### Added
+- **A user-testing kit** (`docs/user_testing/`): a facilitator guide with an answer key, a
+  participant sheet with six tasks on the example data, an observation log, and the System Usability
+  Scale questionnaire. It tests whether a geophysics student can install and use the program
+  without help.
+- **Separate crossover networks are reported.** If no line or tie joins two groups of lines, the
+  levelling report gives `network_parts` > 1, and the network methods warn that the groups' levels
+  relative to each other are not fixed by any crossover.
+
 ## [0.1.1] — 2026-12-12
 
 The first release with a downloadable Windows application. It also brings the work

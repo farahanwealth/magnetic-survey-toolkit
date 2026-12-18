@@ -29,6 +29,14 @@ HEADLINES = {
     "corrections.tie_line_levelling": [("crossovers", "Crossovers", "", "d"),
                                        ("misfit_rms_before", "RMS misfit before", "", ".3g"),
                                        ("misfit_rms_after", "RMS misfit after", "", ".3g")],
+    "gridding.kriging": [("variogram_range", "Variogram range", "", ".4g"),
+                         ("variogram_nugget", "Nugget", "", ".3g"),
+                         ("cv_rms_error", "Cross-validation RMS error", "", ".3g"),
+                         ("cv_std_standardised_error", "Standardised errors: std (ideal 1)", "", ".2f")],
+    "gridding.equivalent_sources": [("sources", "Sources", "", "d"),
+                                    ("source_depth", "Source depth", "", ".4g"),
+                                    ("damping", "Damping", "", ".3g"),
+                                    ("data_rms_misfit", "Misfit at the observations (RMS)", "", ".3g")],
 }
 
 
@@ -83,6 +91,8 @@ class ResultsDialog(QDialog):
         if spec.name == "analysis.power_spectrum" and "k" in rep:
             tabs.addTab(self._spectrum(rep), "Spectrum")
             rep = {k: v for k, v in rep.items() if k not in ("k", "wavelength", "power", "log_power", "counts")}
+        if spec.name == "gridding.kriging" and "variogram" in (res.tables or {}):
+            tabs.addTab(self._variogram(res.tables["variogram"], rep), "Variogram")
         tabs.addTab(self._kv_table(rep), "Results")
         for name, df in (res.tables or {}).items():
             tv = QTableView()
@@ -116,6 +126,42 @@ class ResultsDialog(QDialog):
         tw.resizeColumnToContents(0)
         tw.horizontalHeader().setStretchLastSection(True)
         return tw
+
+    @staticmethod
+    def _variogram(df, rep: dict) -> QWidget:
+        from magsurvey.gridding.kriging import Variogram
+
+        t = th.current()
+        with matplotlib.rc_context(th.mpl_rc(t)):
+            fig = Figure(figsize=(7, 4), constrained_layout=True)
+            fig.set_facecolor(t.surface)
+            ax = fig.add_subplot(111)
+            pairs = np.asarray(df["pairs"], float)
+            ax.scatter(df["lag"], df["gamma"], s=12 + 60 * pairs / max(pairs.max(), 1), color=t.accent, zorder=3,
+                       label="experimental (dot size = number of pairs)")
+            vg = rep.get("variogram") or {}
+            if vg:
+                h = np.linspace(0, float(np.max(df["lag"])) * 1.05, 200)[1:]
+                model = Variogram(vg["model"], vg["nugget"], vg["sill"], vg["range"])
+                ax.plot(h, model(h), "-", lw=2, color=t.kind_fg["total_field"],
+                        label=f"{vg['model']} model: nugget {vg['nugget']:.3g}, sill {vg['sill']:.3g}, "
+                              f"range {vg['range']:.4g}")
+            ax.set_xlim(left=0)
+            ax.set_ylim(bottom=0)
+            ax.legend(loc="lower right")
+            ax.set_xlabel("Lag distance h")
+            ax.set_ylabel("Semivariance γ(h)")
+            ax.set_title("Variogram", loc="left")
+            ax.grid(True, lw=0.4)
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 6, 0, 0)
+        v.addWidget(FigureCanvasQTAgg(fig), 1)
+        v.addWidget(label("γ(h) is half the mean squared difference between values h apart. The nugget (the value "
+                          "at h → 0) is noise and very short-scale variation; the range is the distance beyond which "
+                          "values are about uncorrelated. A curve that keeps rising has no sill: a regional trend.",
+                          "faint", wrap=True))
+        return w
 
     @staticmethod
     def _spectrum(rep: dict) -> QWidget:

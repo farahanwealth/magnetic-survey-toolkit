@@ -12,8 +12,8 @@ solution, an exact identity, an independently written implementation (Harmonica,
 ppigrf), or a synthetic dataset whose truth is known. Running without error is
 not verification.
 
-**Test suite status:** 281 tests, all passing
-(`pytest -q`, 80–100 s). Oracle tests run when Harmonica and ppigrf are installed;
+**Test suite status:** 315 tests, all passing
+(`pytest -q`, 2–2.5 minutes). Oracle tests run when Harmonica, ppigrf and PyKrige are installed;
 they were run. The real-data results below come from scripts run on the downloaded
 files, which are not part of the test suite. The tests that came from them use
 synthetic data built to reproduce what was found.
@@ -79,8 +79,10 @@ RMS error vs exact grid (signal std 10.9 nT):
 
 | Method | RMS error |
 |---|---|
-| minimum curvature | 1.25 nT |
+| equivalent sources | 1.13 nT (1.12 nT with 50 m source spacing, as tested) |
 | cubic | 1.19 nT |
+| kriging (auto: gaussian variogram) | 1.22 nT |
+| minimum curvature | 1.25 nT |
 | linear | 1.66 nT |
 | IDW | 2.12 nT |
 | nearest | 3.17 nT |
@@ -96,7 +98,55 @@ Exact checks:
 - coarse-to-fine solver agrees with the direct solver within 1 % of the field's std;
 - gridding traverse lines only, with tie lines carrying a +100 nT error, gives
   exactly the grid of the traverse lines alone; with the ties included, the grids
-  differ by more than 20 nT.
+  differ by more than 20 nT;
+- kriging and equivalent sources blank exactly the same nodes as *Grid survey data*.
+
+### Kriging
+
+| Check | Measured | Tolerance |
+|---|---|---|
+| Variogram models (spherical, exponential, gaussian) vs PyKrige's functions | equal | 1e-12 relative |
+| Ordinary kriging vs PyKrige, all 200 readings and the 20 nearest, 3 models | estimates within 1.4e-7, variances within 7.6e-7 | 1e-5 × data range; 1e-6 × sill |
+| Readings at nodes; a constant field | reproduced exactly, variance 0; the constant | 1e-6 |
+| Calibration: 3 Gaussian random fields (exponential variogram, sill 100, range 600 m, noise variance 1); 500 points predicted from 1 100 | standardised errors: mean −0.03 to +0.03, std 0.97–1.01 (true variogram), 0.96–1.01 (fitted); 3.4–4.6 % beyond 2. *Auto* chose the exponential model each time | std 0.9–1.1; 2–8 % beyond 2 |
+| Quadrant search: field = y, lines 100 m apart, node 40 m from a line | nearest only: the line's value (200); quadrants: between the lines | 225–255 |
+| Gaussian model on a smooth noise-free field | nugget ≥ 0.01 % of the largest semivariance; finite, bounded estimates (without it: standardised errors ≈ 5 000) | — |
+| Standard-deviation grid on line data | median on the lines < half of that between them | — |
+| Line survey above: kriging standard deviation vs actual error | median 0.16 nT; correlation with the error 0.21; cross-validation std 1.51, and the operation warned | reported, not a pass mark |
+
+### Equivalent sources
+
+| Check | Measured | Tolerance |
+|---|---|---|
+| vs Harmonica `EquivalentSources`, same sources and damping | predictions within 2e-10 nT; coefficients within 3e-10 relative | 1e-6 nT |
+| 1 500 readings draped at 40–120 m (noise 0.3 nT), grid at 100 m vs the exact field | RMS 0.14 nT, largest error 2.8 % of the peak; minimum curvature: RMS 1.14 nT, up to 11.7 nT | RMS < 0.25 nT; < 3 %; ≥ 4 × better than minimum curvature |
+| Damping by spatial-block cross-validation | misfit at the readings 0.28 nT (noise 0.3 nT) | 0.15–0.45 nT |
+| Upward continuation: flat readings at 50 m, field at 300 m | largest error 0.054 nT (0.32 % of the 17.2 nT peak) | 3 % |
+| Airborne example: equivalent sources at 200 m vs FFT upward continuation by 120 m of the minimum-curvature grid | inner two thirds: RMS 0.24 nT, largest 0.67 nT; whole grid: largest 3.6 nT, at the edges | reported |
+| Refusals and warnings | absolute total field refused; no elevation column, downward continuation and a widened source spacing reported | — |
+
+### 3D views
+
+The views draw the data without changing them; large grids are averaged in blocks
+for display only (800 nodes a side in the GPU view, 160 in the simple view).
+
+| Check (GPU view, `tests/test_vtk3d.py`; run where OpenGL 3.2 is available) | Result |
+|---|---|
+| Drawn heights = value × the vertical scale; scale = 0.35 × exaggeration × side ÷ range | equal (1e-6) |
+| Cells touching no-data nodes removed; survey lines one polyline each | yes |
+| Histogram-equalised colours: colour-bar labels = field values at the quantiles | equal (1e-3) |
+| Framing: the scene and its axis labels inside the view, filling ≥ 70 % of its height or ≥ 60 % of its usable width | yes |
+| Picking the anomaly's peak on screen reads out the grid value there | within 3 nT of 35 nT |
+| Picking a sphere under the transparent plane reads out its depth | exact |
+| Camera presets: from above (north up), from the south, from the west | directions within 25° |
+
+The interface tests check the simple view (they run without a screen), and the
+self-test draws the GPU view off screen where it can. On the development machine
+(AMD Radeon, OpenGL 4.6, 150 % display scaling) every view was also driven and
+photographed in a real window. Three driver and display problems found there are
+handled: depth peeling and screen-space sphere points draw nothing on that driver
+(both avoided), and VTK took the display scale from the screen under the mouse
+rather than the screen showing the view (corrected).
 
 ## QC
 
@@ -130,6 +180,9 @@ Exact checks:
 | Crossovers where the value is missing | interpolated across gaps of up to 5 sample spacings; skipped and counted beyond |
 | One of four ties with a +100 nT error | `ties_fixed_constant` levels every line exactly; `ties_fixed_linear` leaves −40, +70, −20 and −10 nT at the ties (worked by hand), median 30 nT, and warns, naming the worst tie; the network fits every crossover |
 | A tie 60 nT out over its last two crossovers | least squares shifts those two lines by > 5 nT; `network_robust` levels every line within 0.05 nT, giving the two crossovers weights < 0.05 |
+| ±5 nT errors on lines and ties (the default method, `network_robust`) | levelled = truth + constant, std < 0.01 nT; `ties_fixed_constant` leaves std 0.83 nT. The method is recorded in the history even when not given |
+| Two blocks that no line or tie joins | 2 separate networks reported and warned about; each block levelled to std < 0.01 nT |
+| Airborne example, all four methods | RMS misfit 3.69 nT → `ties_fixed_constant` 1.07, `ties_fixed_linear` 1.03, `network_least_squares` 0.20, `network_robust` 0.20 nT (the example's ties have 1 nT level errors) |
 
 ## Interpretation aids
 
@@ -468,6 +521,13 @@ doi:10.17632/vyjc972kzb.2 (CC BY 4.0; not redistributed): an extract of EMAG2v3,
   right.
 - Euler deconvolution has been validated on isolated synthetic sources only, not on
   interfering sources or real data.
+- **Kriging** has been checked against PyKrige and on synthetic random fields, not
+  yet on a real irregular ground survey. Its standard deviation is calibrated only
+  where the field behaves like a stationary random field at the neighbourhood's
+  scale; the cross-validation says when it does not.
+- **Equivalent sources** use a dense solver, limited to 4 000 sources: large surveys
+  get a coarser source spacing, which smooths their shortest wavelengths. They have
+  not yet been run on a real drape survey.
 - Minimum-curvature gridding has been timed on one large case only: 21.8 million
   points to 1.38 million nodes (Yathong, 100 m) in about 2.5 minutes. A 50 m grid
   of that survey (about 5.5 million nodes) is refused by the 4 million node limit.

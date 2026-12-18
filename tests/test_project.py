@@ -53,7 +53,10 @@ def test_history_and_lineage(tmp_path, example_dir):
     ops = [s.operation for s in p2.lineage(g.output.id)]
     assert ops == ["io.import_table", "corrections.tie_line_levelling", "gridding.grid"]
     step = p2.history[1]
-    assert step.parameters["method"] == "ties_fixed_constant"
+    # every parameter is recorded, defaults included, so a later change of a
+    # default cannot change how a saved project replays
+    assert step.parameters["method"] == "network_robust"
+    assert set(step.parameters) == {"method", "tie_source", "tie_values", "direction_tolerance"}
     assert "tables" in p2._data["history"][1]
     assert (tmp_path / "p" / p2._data["history"][1]["tables"]["crossovers"]).exists()
     g2 = p2.get(g.output.id)

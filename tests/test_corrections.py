@@ -140,10 +140,10 @@ def test_crossovers_found():
 
 
 @pytest.mark.parametrize("method,tie_errors", [("ties_fixed_constant", False), ("ties_fixed_linear", False),
-                                               ("network_least_squares", True)])
+                                               ("network_least_squares", True), ("network_robust", True)])
 def test_levelling_removes_constant_offsets(method, tie_errors):
-    """Ties-fixed methods assume accurate ties; the network adjustment also
-    corrects errors on the ties."""
+    """Ties-fixed methods assume accurate ties; the network adjustments also
+    correct errors on the ties."""
     ds, offs = make_levelling_case(tie_errors=tie_errors)
     x, y = ds.xy()
     types = dict(zip(ds.line_ids(), ds.column("line_type")))
@@ -239,9 +239,44 @@ def test_one_bad_tie_median_resists_linear_trend_does_not_network_corrects():
     assert len(worse) == 1 and "network_least_squares" in worse[0]
     assert f"{tie_at[1000.0]} +70.00" in worse[0]  # the worst tie is named first
 
-    res, worse, med = run("network_least_squares")
-    assert not worse
-    assert med.notna().all() and med.abs().max() < 1e-6
+    for method in ("network_least_squares", "network_robust"):
+        res, worse, med = run(method)
+        assert not worse
+        assert med.notna().all() and med.abs().max() < 1e-6
+
+
+def test_default_levelling_is_the_robust_network_and_is_recorded():
+    """Errors on the ties are the rule in real surveys (Santa Fe East, Yathong:
+    docs/theory/02_corrections.md, 2.5). With ±5 nT errors on lines and ties,
+    holding the ties fixed leaves them in the lines; the default does not.
+    The method is written into the recipe, so a project saved when the default
+    was ties_fixed_constant replays with that method."""
+    ds, _ = make_levelling_case(tie_errors=True)
+    res = run_operation("corrections.tie_line_levelling", {"survey": ds}, {})
+    assert res.step.parameters["method"] == "network_robust"
+    assert res.report["method"] == "network_robust" and res.report["network_parts"] == 1
+    err = res.output.field_values() - ds.data["tmi_true"].to_numpy()
+    assert np.std(err) < 0.01
+    fixed = run_operation("corrections.tie_line_levelling", {"survey": ds}, {"method": "ties_fixed_constant"})
+    assert np.std(fixed.output.field_values() - ds.data["tmi_true"].to_numpy()) > 0.5
+
+
+def test_separate_networks_are_reported():
+    """Two survey blocks 10 km apart with no line or tie joining them: each is
+    levelled within itself, and the operation warns that nothing fixes their
+    levels relative to each other."""
+    ds, _ = make_levelling_case(tie_errors=True)
+    second = ds.data.assign(x=ds.data["x"] + 10_000.0, line=ds.data["line"] + 100_000, tmi=ds.data["tmi"] + 50.0)
+    both = ds.derive(data=pd.concat([ds.data, second], ignore_index=True), name="two blocks",
+                     provenance=ds.meta.provenance)
+    res = run_operation("corrections.tie_line_levelling", {"survey": both}, {})
+    assert res.report["network_parts"] == 2
+    assert sum("2 separate networks" in w for w in res.warnings) == 1
+    err = res.output.field_values() - both.data["tmi_true"].to_numpy()
+    block = (both.data["line"] >= 100_000).to_numpy()
+    assert np.std(err[~block]) < 0.01 and np.std(err[block]) < 0.01
+    fixed = run_operation("corrections.tie_line_levelling", {"survey": both}, {"method": "ties_fixed_constant"})
+    assert fixed.report["network_parts"] == 2 and not any("separate networks" in w for w in fixed.warnings)
 
 
 def test_robust_network_resists_a_level_error_that_changes_along_a_tie():

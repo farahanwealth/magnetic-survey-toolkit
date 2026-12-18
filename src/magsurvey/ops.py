@@ -884,10 +884,11 @@ def _no_tie_message(values, tie_values: str) -> str:
     "corrections.tie_line_levelling", title="Tie-line levelling", category="Corrections",
     inputs=(SURVEY,),
     params=(
-        Param("method", "choice", "ties_fixed_constant",
+        Param("method", "choice", "network_robust",
               choices=("ties_fixed_constant", "ties_fixed_linear", "network_least_squares", "network_robust"),
-              help="Ties fixed: the ties are the reference. Network: lines and ties are adjusted together; "
-                   "robust down-weights crossovers that disagree with the rest."),
+              help="Network: lines and ties are adjusted together; robust (the default) down-weights crossovers "
+                   "that disagree with the rest. Ties fixed: the ties are the reference, so every error on a tie "
+                   "goes into the lines that cross it; use it only if the ties are known to be right."),
         Param("tie_source", "choice", "line_type_column", choices=("line_type_column", "direction"),
               help="Identify tie lines from the line-type column, or by line direction."),
         Param("tie_values", "str", "tie", label="Tie-line values",
@@ -897,12 +898,12 @@ def _no_tie_message(values, tie_values: str) -> str:
     ),
     description="""
 Finds crossovers between traverse and tie lines, computes misfits (tie − line)
-and removes level differences: constant or linear per line with the ties fixed, or
-a network adjustment of lines and ties together (least squares, or robust with
-Huber weights so that a few bad crossovers cannot pull whole lines). The crossover
-table, a per-line table with the median misfit before and after, and before/after
-misfit statistics are reported. Relative levels only; the absolute level is not
-recoverable.
+and removes level differences: by default a network adjustment of lines and ties
+together, robust with Huber weights so that a few bad crossovers cannot pull whole
+lines; or least squares; or a constant or linear correction per line with the ties
+held fixed. The crossover table, a per-line table with the median misfit before and
+after, and before/after misfit statistics are reported. Relative levels only; the
+absolute level is not recoverable.
 """,
     references=("Luyendyk1997", "Yarger1978", "Huber1964"),
 )
@@ -931,6 +932,10 @@ def _tie_levelling(*, ctx, survey, method, tie_source, direction_tolerance, tie_
     if rep.get("crossovers_skipped_in_gaps"):
         ctx.warn(f"{rep['crossovers_skipped_in_gaps']} crossover(s) were not used: the field value is missing there, "
                  f"over more than {MAX_GAP_STEPS:g} sample spacings on the line or the tie.")
+    if method.startswith("network") and rep.get("network_parts", 1) > 1:
+        ctx.warn(f"The crossovers form {rep['network_parts']} separate networks: no line or tie joins them. Each is "
+                 "levelled within itself, but no crossover fixes their levels relative to each other, so they may "
+                 "be offset by a constant. Level each part on its own, or add a tie line that crosses them.")
     before, after = rep.get("misfit_median_abs_before"), rep.get("misfit_median_abs_after")
     if before is not None and after > before:
         unit = survey.meta.field_unit
@@ -995,6 +1000,44 @@ def _microlevel(*, ctx, grid, line_azimuth, line_spacing, across_factor, along_w
 # =============================================================================
 
 
+def _gridding_inputs(ctx, survey, cell_size, margin, exclude_tie_lines, tie_values):
+    """What every gridding method needs: the usable records (mask ``ok``), the grid
+    specification and the reason for its cell size. Leaves out tie lines if asked,
+    and warns when the points already lie on a lattice."""
+    from magsurvey.gridding.core import GridSpec, suggest_cell_size
+    from magsurvey.gridding.lattice import looks_like_grid_export, regular_lattice
+
+    _require_cartesian(survey, ctx)
+    x, y = survey.xy()
+    v = survey.field_values()
+    ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(v)
+    n_tie = None
+    if exclude_tie_lines:
+        if not survey.has("line_type"):
+            raise MetadataError("Leaving out the tie lines needs the line-type column mapped.")
+        is_tie = tie_mask(survey.column("line_type"), tie_values)
+        n_tie = int((ok & is_tie).sum())
+        if n_tie == 0:
+            ctx.warn(f"No tie-line records found, so nothing was left out: "
+                     f"{_no_tie_message(survey.column('line_type'), tie_values)}")
+        ok &= ~is_tie
+    if ok.sum() < 3:
+        raise PreconditionError("Fewer than three valid observations.")
+    lat = regular_lattice(x[ok], y[ok])
+    if looks_like_grid_export(lat):
+        ctx.warn(f"These points already lie on a regular {lat['dx']:g} {_len_unit(survey.meta)} lattice "
+                 "(a gridded product?). "
+                 "'Grid from regularly spaced points (exact)' places them on nodes without interpolation.")
+    reason = "user-specified"
+    if cell_size is None:
+        cell_size, reason = suggest_cell_size(x[ok], y[ok], survey.line_ids()[ok] if survey.has("line") else None)
+        ctx.warn(f"Cell size {cell_size:.4g} chosen automatically: {reason}.")
+    spec = GridSpec.from_extent(x[ok].min(), x[ok].max(), y[ok].min(), y[ok].max(), cell_size, margin=margin)
+    if spec.size > 4_000_000:
+        raise ParameterError(f"Grid would have {spec.size:,} nodes; increase the cell size.")
+    return x, y, v, ok, spec, reason, n_tie
+
+
 @operation(
     "gridding.grid", title="Grid survey data", category="Gridding",
     inputs=(SURVEY,),
@@ -1028,38 +1071,10 @@ Tie lines can be left out, so that the grid is made from the traverse lines only
 )
 def _grid(*, ctx, survey, method, cell_size, blank_distance, margin, aggregate, smoothing, tension,
           idw_power, idw_neighbours, exclude_tie_lines=False, tie_values="tie"):
-    from magsurvey.gridding.core import GridSpec, grid_data, suggest_cell_size
+    from magsurvey.gridding.core import grid_data
 
-    _require_cartesian(survey, ctx)
-    x, y = survey.xy()
-    v = survey.field_values()
-    ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(v)
-    n_tie = None
-    if exclude_tie_lines:
-        if not survey.has("line_type"):
-            raise MetadataError("Leaving out the tie lines needs the line-type column mapped.")
-        is_tie = tie_mask(survey.column("line_type"), tie_values)
-        n_tie = int((ok & is_tie).sum())
-        if n_tie == 0:
-            ctx.warn(f"No tie-line records found, so nothing was left out: "
-                     f"{_no_tie_message(survey.column('line_type'), tie_values)}")
-        ok &= ~is_tie
-    if ok.sum() < 3:
-        raise PreconditionError("Fewer than three valid observations.")
-    from magsurvey.gridding.lattice import looks_like_grid_export, regular_lattice
-
-    lat = regular_lattice(x[ok], y[ok])
-    if looks_like_grid_export(lat):
-        ctx.warn(f"These points already lie on a regular {lat['dx']:g} {_len_unit(survey.meta)} lattice "
-                 "(a gridded product?). "
-                 "'Grid from regularly spaced points (exact)' places them on nodes without interpolation.")
-    reason = "user-specified"
-    if cell_size is None:
-        cell_size, reason = suggest_cell_size(x[ok], y[ok], survey.line_ids()[ok] if survey.has("line") else None)
-        ctx.warn(f"Cell size {cell_size:.4g} chosen automatically: {reason}.")
-    spec = GridSpec.from_extent(x[ok].min(), x[ok].max(), y[ok].min(), y[ok].max(), cell_size, margin=margin)
-    if spec.size > 4_000_000:
-        raise ParameterError(f"Grid would have {spec.size:,} nodes; increase the cell size.")
+    x, y, v, ok, spec, reason, n_tie = _gridding_inputs(ctx, survey, cell_size, margin, exclude_tie_lines,
+                                                        tie_values)
     if spec.size > 1_000_000:
         ctx.warn(f"Large grid ({spec.size:,} nodes): gridding may take minutes and use several GB of memory.")
     g, info = grid_data(x[ok], y[ok], v[ok], spec, method=method, blank_distance=blank_distance,
@@ -1077,6 +1092,229 @@ def _grid(*, ctx, survey, method, cell_size, blank_distance, margin, aggregate, 
     meta = survey.meta.derived(name=f"{survey.name} | grid {method}", provenance=ctx.provenance,
                                extra={"gridding": info})
     return OperationOutput([GridDataset(g, spec.x0, spec.y0, spec.dx, spec.dy, meta)], report=info)
+
+
+def _grid_common_params():
+    return (
+        Param("cell_size", "float", None, allow_none=True, minimum=0.0,
+              help="Grid cell size; empty = 1/4 of the line spacing or the median station spacing."),
+        Param("blank_distance", "float", None, allow_none=True, minimum=0.0,
+              help="Nodes farther than this from any observation become no-data; empty = automatic."),
+        Param("margin", "float", 0.0, minimum=0.0, help="Extend the grid beyond the data extent."),
+    )
+
+
+def _tie_params():
+    return (
+        Param("exclude_tie_lines", "bool", False, label="Grid traverse lines only",
+              help="Leave the tie lines out. They serve the levelling, and a level error left on a tie shows as "
+                   "a streak along it. Needs the line-type column."),
+        Param("tie_values", "str", "tie", label="Tie-line values", advanced=True,
+              help="With 'Grid traverse lines only': values of the line-type column that mark tie lines, "
+                   "comma-separated ('tie', or the survey's code, e.g. 4)."),
+    )
+
+
+def _blank(ctx, spec, xa, ya, blank_distance):
+    """Nodes to compute (True) and blanking report; distances are measured to the
+    observations themselves, as in 'Grid survey data'."""
+    from magsurvey.gridding.core import default_blank_distance, distance_to_data
+
+    if blank_distance is None:
+        blank_distance = default_blank_distance(xa, ya, spec)
+    dist = distance_to_data(spec, xa, ya)
+    active = dist <= blank_distance
+    frac = float(1.0 - active.mean())
+    if frac > 0:
+        ctx.warn(f"{frac:.0%} of nodes blanked (> {blank_distance:.4g} from data).")
+    return active, {"blank_distance": float(blank_distance), "blanked_fraction": frac,
+                    "valid_fraction": float(active.mean())}
+
+
+@operation(
+    "gridding.kriging", title="Grid by kriging (with uncertainty)", category="Gridding",
+    inputs=(SURVEY,),
+    params=_grid_common_params() + (
+        Param("variogram_model", "choice", "auto", choices=("auto", "spherical", "exponential", "gaussian"),
+              help="'auto' fits all three models and keeps the one that best predicts observations left out "
+                   "in turn (cross-validation)."),
+        Param("nugget", "float", None, allow_none=True, minimum=0.0, advanced=True,
+              help="Variogram nugget, in the field's unit squared (e.g. nT²); empty = fitted."),
+        Param("sill", "float", None, allow_none=True, minimum=0.0, advanced=True,
+              help="Total sill (nugget included), in the field's unit squared; empty = fitted."),
+        Param("variogram_range", "float", None, allow_none=True, minimum=0.0, label="Range", advanced=True,
+              help="Practical range: the distance beyond which values are about uncorrelated; empty = fitted."),
+        Param("neighbours", "int", 32, minimum=3, maximum=128, advanced=True,
+              help="Most observations used for each node."),
+        Param("per_quadrant", "int", 8, minimum=0, maximum=64, advanced=True,
+              help="Most observations from each quadrant around a node, so that neighbouring lines contribute; "
+                   "0 = simply the nearest."),
+        Param("aggregate", "choice", "block_mean", choices=("block_mean", "block_median", "mean"), advanced=True,
+              help="Reduce the data to one value per cell first (recommended: nearly coincident points make "
+                   "the kriging equations unstable and add no information)."),
+    ) + _tie_params(),
+    description="""
+Ordinary kriging: each node is a weighted sum of nearby observations, with the
+weights that minimise the estimation error for a variogram fitted to the data.
+Produces the grid AND a grid of the kriging standard deviation, which shows where
+the estimate is well constrained (near data) and where it is not (between lines,
+in gaps). The variogram fit and a cross-validation are reported: if the model's
+uncertainty is realistic, the standardised cross-validation errors have a
+standard deviation near 1.
+""",
+    references=("Matheron1963", "Cressie1985", "IsaaksSrivastava1989"),
+)
+def _krige(*, ctx, survey, cell_size, blank_distance, margin, variogram_model, nugget, sill, variogram_range,
+           neighbours, per_quadrant, aggregate, exclude_tie_lines=False, tie_values="tie"):
+    from magsurvey.gridding.core import aggregate_points
+    from magsurvey.gridding.kriging import choose_variogram, krige_nodes
+
+    x, y, v, ok, spec, reason, n_tie = _gridding_inputs(ctx, survey, cell_size, margin, exclude_tie_lines,
+                                                        tie_values)
+    xa, ya, va = aggregate_points(x[ok], y[ok], v[ok], aggregate, spec=spec)
+    if xa.size < 3:
+        raise PreconditionError("Fewer than three observations remain after reducing to one value per cell.")
+    pq = per_quadrant or None
+    ctx.progress(0.02, "fitting the variogram")
+    try:
+        vg, vinfo, exp, models = choose_variogram(xa, ya, va, variogram_model, nugget=nugget, sill=sill,
+                                                  range_=variogram_range, neighbours=neighbours, per_quadrant=pq)
+    except ValueError as exc:
+        raise ParameterError(f"The variogram could not be fitted: {exc}") from exc
+    active, binfo = _blank(ctx, spec, x[ok], y[ok], blank_distance)
+    X, Y = spec.mesh()
+    est, sd = krige_nodes(X, Y, active, xa, ya, va, vg, neighbours=neighbours, per_quadrant=pq,
+                          progress=lambda f: ctx.progress(0.2 + 0.78 * f, "kriging"))
+    cv = vinfo["cross_validation"]
+    if not vinfo["reaches_sill_within_lags"]:
+        ctx.warn("The variogram does not level off within the lag range: the field varies at a scale larger than "
+                 "a third of the survey (a regional trend). The local neighbourhood copes with it, but the "
+                 "kriging standard deviation is less reliable; consider removing the regional field first.")
+    s = cv["std_standardised_error"]
+    if np.isfinite(s) and not (0.7 <= s <= 1.4):
+        ctx.warn(f"The kriging standard deviation is not calibrated: in cross-validation the errors were "
+                 f"{'smaller' if s < 1 else 'larger'} than it predicts (standardised errors with standard deviation "
+                 f"{s:.2f}, ideal 1). Read the standard-deviation grid as relative, not absolute.")
+    info = {"method": "ordinary kriging", "variogram_model": vg.model, "variogram_nugget": vg.nugget,
+            "variogram_sill": vg.sill, "variogram_range": vg.range, "cv_rms_error": cv["rms_error"],
+            "cv_std_standardised_error": cv["std_standardised_error"],
+            "points_input": int(ok.sum()), "points_used": int(xa.size),
+            "aggregate": aggregate, "neighbours": neighbours, "per_quadrant": per_quadrant,
+            "cell_size_reason": reason, **binfo, "variogram": vinfo["variogram"], "variogram_fit": {
+                k: vinfo[k] for k in ("fitted", "weighted_rms", "reaches_sill_within_lags", "max_lag", "chosen_by")},
+            "cross_validation": cv, "kriging_sd_median": float(np.nanmedian(sd)) if active.any() else float("nan")}
+    if n_tie is not None:
+        info["tie_records_excluded"] = n_tie
+    quantity = survey.meta.quantity or survey.meta.field_kind.description
+    m1 = survey.meta.derived(name=f"{survey.name} | grid kriging", provenance=ctx.provenance,
+                             extra={"gridding": info})
+    m2 = survey.meta.derived(name=f"{survey.name} | kriging standard deviation", provenance=ctx.provenance,
+                             field_kind=FieldKind.DERIVED, quantity=f"kriging standard deviation of {quantity}",
+                             extra={"gridding": info})
+    return OperationOutput([GridDataset(est, spec.x0, spec.y0, spec.dx, spec.dy, m1),
+                            GridDataset(sd, spec.x0, spec.y0, spec.dx, spec.dy, m2)],
+                           report=info, tables={"variogram": exp, "variogram_models": models})
+
+
+@operation(
+    "gridding.equivalent_sources", title="Grid by equivalent sources (uses heights)", category="Gridding",
+    inputs=(SURVEY,),
+    params=_grid_common_params() + (
+        Param("height", "float", None, allow_none=True, label="Grid height",
+              help="Height of the grid, in the vertical reference of the elevation column; empty = the median "
+                   "observation height. Above the observations, the grid is upward continued."),
+        Param("source_spacing", "float", None, allow_none=True, minimum=0.0, advanced=True,
+              help="One source per block of this size; empty = the cell size, increased if more than "
+                   "4000 sources would be needed."),
+        Param("depth", "float", None, allow_none=True, minimum=0.0, advanced=True,
+              help="Depth of the sources below the observations; empty = 4.5 × the source spacing."),
+        Param("damping", "float", None, allow_none=True, minimum=0.0, advanced=True,
+              help="Regularisation (dimensionless); empty = chosen by cross-validation."),
+    ) + _tie_params(),
+    description="""
+Fits a layer of point sources below the observations to the data, then computes
+their field on a regular grid at ONE height. The grid is a field that could
+exist (it is harmonic), and readings taken at different heights (drape flying,
+ground surveys over topography) are put on a common level instead of being mixed.
+Needs a total-field ANOMALY and, for its full benefit, the elevation column.
+""",
+    references=("Dampney1969", "Cordell1992", "SolerUieda2021", "Harmonica"),
+)
+def _equivalent_sources(*, ctx, survey, cell_size, blank_distance, margin, height, source_spacing, depth, damping,
+                        exclude_tie_lines=False, tie_values="tie"):
+    from magsurvey.gridding import eqsources as eq
+
+    kind = survey.meta.field_kind
+    if kind == FieldKind.TOTAL_FIELD:
+        raise PreconditionError(
+            f"Equivalent sources need a total-field ANOMALY, but '{survey.name}' is an absolute total field: its "
+            "main (core) field cannot be represented by sources just below the survey. Remove the main field "
+            "(IGRF) first.")
+    if kind not in ANOMALY_LIKE:
+        ctx.warn("Equivalent sources assume a field produced by sources below the survey (an anomaly); check "
+                 "what the values are.")
+    x, y, v, ok, spec, reason, n_tie = _gridding_inputs(ctx, survey, cell_size, margin, exclude_tie_lines,
+                                                        tie_values)
+    lu = _len_unit(survey.meta)
+    if survey.has("elevation"):
+        z = pd.to_numeric(pd.Series(survey.column("elevation")), errors="coerce").to_numpy(float)
+        if not np.isfinite(z[ok]).any():
+            raise PreconditionError("The elevation column has no values for the usable records.")
+        missing = int((ok & ~np.isfinite(z)).sum())
+        if missing:
+            ctx.warn(f"{missing} record(s) without an elevation were left out.")
+        ok &= np.isfinite(z)
+    else:
+        z = np.zeros_like(x)
+        ctx.warn("No elevation column is mapped: all readings are taken to be at the same height (0), and the grid "
+                 "height is relative to them. Map the elevation column to use the method's main advantage.")
+    # one value per cell (with the mean height), as in the other gridding methods
+    i = np.rint((y[ok] - spec.y0) / spec.dy).astype(np.int64)
+    j = np.rint((x[ok] - spec.x0) / spec.dx).astype(np.int64)
+    cells = pd.DataFrame({"i": i, "j": j, "x": x[ok], "y": y[ok], "z": z[ok], "v": v[ok]}).groupby(["i", "j"]).mean()
+    xa, ya, za, va = (cells[c].to_numpy() for c in ("x", "y", "z", "v"))
+    if xa.size < 3:
+        raise PreconditionError("Fewer than three observations remain after reducing to one value per cell.")
+    spacing = float(source_spacing) if source_spacing else spec.dx
+    if spacing <= 0:
+        raise ParameterError("The source spacing must be positive.")
+    src = eq.block_positions(xa, ya, za, spacing)
+    while src[0].size > eq.MAX_SOURCES:
+        spacing *= 1.25
+        src = eq.block_positions(xa, ya, za, spacing)
+    if spacing > (source_spacing or spec.dx) * 1.0001:
+        ctx.warn(f"Source spacing increased to {spacing:.4g} {lu} to stay within {eq.MAX_SOURCES} sources: "
+                 f"wavelengths shorter than about {2 * spacing:.4g} {lu} are smoothed.")
+    d = float(depth) if depth else eq.default_depth(src[0], src[1])
+    if d <= 0:
+        raise ParameterError("The source depth must be positive.")
+    src = (src[0], src[1], src[2] - d)
+    h = float(np.median(za)) if height is None else float(height)
+    if h <= float(src[2].max()):
+        raise ParameterError(f"The grid height {h:.4g} {lu} is at or below the deepest-lying sources' level "
+                             f"({src[2].max():.4g} {lu}); choose a height above the observations.")
+    if h < float(za.min()) - 1e-9:
+        ctx.warn(f"The grid height {h:.4g} {lu} is below the lowest observation ({za.min():.4g} {lu}): that is "
+                 "downward continuation, which amplifies noise.")
+    coefs, finfo, cvt = eq.fit(xa, ya, za, va, src, damping, cv_block=2.0 * spacing,
+                               progress=lambda f, m="": ctx.progress(0.9 * f, m))
+    active, binfo = _blank(ctx, spec, x[ok], y[ok], blank_distance)
+    X, Y = spec.mesh()
+    g = np.full(X.shape, np.nan)
+    if active.any():
+        ctx.progress(0.92, "computing the grid")
+        g[active] = eq.predict(X[active], Y[active], np.full(int(active.sum()), h), src, coefs)
+    info = {"method": "equivalent sources", "points_input": int(ok.sum()), "points_used": int(xa.size),
+            "cell_size_reason": reason, "grid_height": h, "observation_height_min": float(za.min()),
+            "observation_height_max": float(za.max()), "source_spacing": spacing, "source_depth": d, **finfo, **binfo}
+    if n_tie is not None:
+        info["tie_records_excluded"] = n_tie
+    quantity = survey.meta.quantity or kind.description
+    meta = survey.meta.derived(name=f"{survey.name} | grid equivalent sources {h:g} {lu}", provenance=ctx.provenance,
+                               quantity=f"{quantity} at height {h:g} {lu} (equivalent sources)",
+                               extra={"gridding": info})
+    tables = {"damping_cross_validation": cvt} if cvt is not None else {}
+    return OperationOutput([GridDataset(g, spec.x0, spec.y0, spec.dx, spec.dy, meta)], report=info, tables=tables)
 
 
 @operation(

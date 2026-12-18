@@ -335,8 +335,17 @@ The original phase plan was reorganised for two technical reasons:
   in chunks, and gridding has been timed on 21.8 million points. The installer, user
   testing with students and the website are still planned.
 
-*3-D surface visualisation was requested but postponed:* matplotlib 3-D surfaces are
-slow and add little interpretive value over shaded relief, which is implemented; a
-proper 3-D viewer (e.g. PyVista) is a candidate optional module.
+- Phase 3 is complete. Its last items were added later:
+  - **advanced interpolation:** ordinary kriging with a fitted variogram and a
+    standard-deviation grid (checked against PyKrige), and equivalent sources that
+    use the readings' heights (checked against Harmonica);
+  - **3-D visualisation:** a 3-D tab showing a grid as relief, Euler depth estimates
+    below their grid, and a survey's readings at their elevations.
+
+*3-D surface visualisation was first postponed:* matplotlib 3-D surfaces are slow
+and a surface alone adds little over shaded relief. It was built once it had a
+purpose beyond the surface: showing depth estimates under the anomaly that produced
+them. It is drawn on the graphics card with PyVista/VTK, with the matplotlib view
+kept for computers without OpenGL 3.2.
 
 *Essential* = Phases 1–2. *Advanced/optional* = Phase 3+.

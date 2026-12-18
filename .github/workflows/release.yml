@@ -27,14 +27,14 @@ jobs:
       - name: Install the application's dependencies only
         run: |
           python -m pip install --upgrade pip
-          pip install ".[gui,geo]" "pyinstaller>=6.16" build
+          pip install ".[gui,geo,viz3d]" "pyinstaller>=6.16" build
       - name: Build the Windows application (runs its self-test)
         run: python packaging/build.py
       - name: Build the Python package
         run: python -m build --outdir dist
       - name: Test
         run: |
-          pip install ".[gui,geo,dev]"
+          pip install ".[gui,geo,viz3d,dev]"
           pytest -q
       - name: Release notes
         shell: bash

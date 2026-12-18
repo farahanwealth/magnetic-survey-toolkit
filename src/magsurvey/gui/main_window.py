@@ -39,6 +39,7 @@ from magsurvey.gui.widgets.operation_panel import OperationPanel
 from magsurvey.gui.widgets.palette import CommandPalette
 from magsurvey.gui.widgets.passport import Passport
 from magsurvey.gui.widgets.profile_view import ProfileView
+from magsurvey.gui.widgets.view3d import View3D
 from magsurvey.gui.widgets.rail import WorkflowRail
 from magsurvey.gui.widgets.welcome import WelcomePage, forget_project, recent_projects, remember_project
 from magsurvey.gui.workers import Worker
@@ -49,8 +50,9 @@ from magsurvey.workflow import ACTIONS, KEYWORDS, PaletteEntry, stage_of
 DOCS = Path(__file__).resolve().parents[3] / "docs"
 TABLE_EXT = {".csv", ".txt", ".xyz", ".dat"}
 GRID_EXT = {".tif", ".tiff", ".asc", ".grd", ".gxf"}
-TABS = ("Map", "Table", "Profile", "Details", "History")
-TAB_ICONS = {"Map": "map", "Table": "table", "Profile": "chart", "Details": "info", "History": "history"}
+TABS = ("Map", "Table", "Profile", "Details", "History", "3D")
+TAB_ICONS = {"Map": "map", "Table": "table", "Profile": "chart", "Details": "info", "History": "history",
+             "3D": "relief"}
 
 
 class HeaderBar(QFrame):
@@ -144,8 +146,9 @@ class MainWindow(QMainWindow):
         self.profile = ProfileView()
         self.details = DetailsView()
         self.history = HistoryView()
+        self.view3d = View3D()
         self.pages = QStackedWidget()
-        for w in (self.map, self.table, self.profile, self.details, self.history):
+        for w in (self.map, self.table, self.profile, self.details, self.history, self.view3d):
             self.pages.addWidget(w)
         self.tabs_group = QButtonGroup(self)
         seg = QFrame()
@@ -260,6 +263,7 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.cursor_label, 1)
         sb.addPermanentWidget(self.activity_btn)
         self.map.cursor_text.connect(self.cursor_label.setText)
+        self.view3d.cursor_text.connect(self.cursor_label.setText)
         self.map.profile_drawn.connect(self._on_profile)
 
         self._build_menus()
@@ -389,12 +393,14 @@ class MainWindow(QMainWindow):
 
     def _adapt_tabs(self) -> None:
         """On narrow windows (e.g. 1280 px at 150 % scaling) inactive tabs show only
-        their icons, so the map tools fit on the same row; the active tab keeps its name."""
+        their icons, so the map tools fit on the same row, and on any page when the
+        names would not fit; the active tab keeps its name."""
         if not hasattr(self, "canvas_panel"):
             return
         w = self.canvas_panel.width()
         map_tools = self.pages.currentIndex() == 0
-        compact = map_tools and w < 900
+        names = sum(b.fontMetrics().horizontalAdvance(b.text()) + 46 for b in self.tabs_group.buttons())
+        compact = (map_tools and w < 900) or names > w - 30
         for b in self.tabs_group.buttons():
             b.setToolButtonStyle(Qt.ToolButtonIconOnly if (compact and not b.isChecked())
                                  else Qt.ToolButtonTextBesideIcon)
@@ -442,6 +448,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):  # noqa: N802
         th.settings().setValue("body_split", self.body_split.sizes())
+        self.view3d.shutdown()
         super().closeEvent(e)
 
     # ================================================================== messages
@@ -472,7 +479,7 @@ class MainWindow(QMainWindow):
             "Ctrl+Enter       Run the operation shown in the operation panel",
             "Ctrl+I           Import a survey table",
             "Ctrl+E           Export the selected dataset",
-            "Ctrl+1 … Ctrl+5  Map, Table, Profile, Details, History",
+            "Ctrl+1 … Ctrl+6  Map, Table, Profile, Details, History, 3D",
             "Ctrl+N / Ctrl+O  New / open project",
             "Ctrl+Q           Quit"]))
 
@@ -662,6 +669,7 @@ class MainWindow(QMainWindow):
         self.table_model.set_frame(pd.DataFrame())
         self.details.show_nothing()
         self.profile.show_nothing()
+        self.view3d.show_nothing()
         self.ops.set_suggestions(suggest_next_steps(self.project, None))
 
     def _on_select(self, did: str):
@@ -690,6 +698,7 @@ class MainWindow(QMainWindow):
             self.table_model.set_frame(pd.DataFrame({"property": list(summary), "value": list(summary.values())}))
             self.profile.show_grid_hint(ds)
         self.details.show_dataset(ds, self.project)
+        self.view3d.show_dataset(ds, self.project)
         self.ops.set_current_dataset(did)
         try:
             self.ops.set_suggestions(suggest_next_steps(self.project, did))
@@ -778,7 +787,8 @@ class MainWindow(QMainWindow):
             + (f"\n{n} scientific warning{'s' if n > 1 else ''} — read before using the result." if n else ""),
             "warn" if n else "ok", action_text="Read" if n else "",
             action=(lambda: self.activity_btn.setChecked(True)) if n else None)
-        if not res.outputs or spec.name in ("analysis.power_spectrum", "corrections.tie_line_levelling"):
+        if not res.outputs or spec.name in ("analysis.power_spectrum", "corrections.tie_line_levelling",
+                                            "gridding.kriging", "gridding.equivalent_sources"):
             self._show_report(spec, res)
 
     def _on_failed(self, spec, msg, tb):

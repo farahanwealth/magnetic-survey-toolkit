@@ -56,6 +56,7 @@ STAGES: tuple[Stage, ...] = (
     Stage("grid", 4, "Gridding", "Grid",
           "Interpolate the readings onto a regular grid, then clean line-parallel noise.",
           (("Make a grid", ("gridding.grid", "gridding.from_lattice")),
+           ("Advanced interpolation", ("gridding.kriging", "gridding.equivalent_sources")),
            ("Clean the grid", ("corrections.microlevelling",))),
           needs="survey"),
     Stage("enhance", 5, "Enhance", "Enhance",
@@ -228,6 +229,8 @@ LEARN: dict[str, Learn] = {
     "corrections.tie_line_levelling": Learn(
         ("Line surveys flown or walked with tie lines crossing the traverse lines.",),
         ("Needs line numbers and tie lines (a line-type column, or tie lines identified by direction).",
+         "The default, network_robust, corrects errors on the ties too. Hold the ties fixed only if they are "
+         "known to be right: otherwise every error on a tie goes into the lines that cross it.",
          "It removes level differences only; the absolute level cannot be recovered."),
         ("The RMS crossover misfit should drop strongly; look for outliers in the per-line corrections.",),
         theory=_T2),
@@ -243,6 +246,26 @@ LEARN: dict[str, Learn] = {
          "transforms need metres: project the points and use 'Grid survey data' instead.",),
         ("Every node equals an input value; there is no smoothing.",),
         theory=_T3),
+    "gridding.kriging": Learn(
+        ("Irregularly spaced readings (ground stations, compilations), or when you need to know how well each "
+         "part of the grid is constrained: it also produces a standard-deviation grid.",),
+        ("The standard deviation comes from the fitted variogram, not from the values: it is only as good as "
+         "the model. Check the cross-validation: standardised errors should have a standard deviation near 1.",
+         "A variogram that keeps rising (no sill) means a regional trend; consider removing it first.",
+         "For dense line data, minimum curvature is the usual choice and much faster."),
+        ("Open the standard-deviation grid: it should be low on the lines and rise between them and in gaps. "
+         "Compare the grid with one made by minimum curvature (Analysis → Difference of two grids).",),
+        expects=_ANOM + ("total_field",), theory=_T3),
+    "gridding.equivalent_sources": Learn(
+        ("Readings taken at different heights (drape flying, ground surveys over topography), or a grid wanted "
+         "at a chosen height: the sources put every reading on one level.",),
+        ("Needs a total-field anomaly (main field removed) and the elevation column, in the same vertical "
+         "reference and unit as the coordinates.",
+         "A grid height below the lowest reading is downward continuation and amplifies noise.",
+         "Large surveys use a coarser source spacing, which smooths the shortest wavelengths."),
+        ("The misfit at the observations should be about the noise level. Compare with a minimum-curvature grid "
+         "of the same data: differences show where the heights mattered.",),
+        expects=_ANOM, theory=_T3),
     "corrections.microlevelling": Learn(
         ("Gridded line data that still show stripes parallel to the lines after tie-line levelling.",),
         ("It cannot tell level errors from real geology elongated along the lines.",
@@ -430,6 +453,8 @@ KEYWORDS: dict[str, str] = {
     "analysis.power_spectrum": "spectrum raps fft depth spector grant",
     "gridding.grid": "grid gridding interpolate minimum curvature",
     "gridding.from_lattice": "lattice xyz exact grid points",
+    "gridding.kriging": "kriging variogram geostatistics uncertainty standard deviation grid",
+    "gridding.equivalent_sources": "equivalent sources heights drape upward continuation harmonic grid",
     "qc.run_checks": "qc spikes noise gaps quality",
     "qc.apply_flags": "edit flags remove spikes",
     "io.declare_metadata": "declare crs field kind metadata",
