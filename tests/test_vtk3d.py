@@ -1,10 +1,6 @@
 """The GPU 3D scenes (PyVista/VTK): meshes, colours, axes in true units, the
 camera framing, picking and the value read-out. Rendering tests run only where
-OpenGL 3.2 is available; the check runs in a separate process, because a driver
-without it may abort the process instead of raising an error."""
-
-import subprocess
-import sys
+the interface's OpenGL check (a test drawing in a separate process) succeeds."""
 
 import numpy as np
 import pytest
@@ -17,13 +13,8 @@ from magsurvey.viz.maps import HistEqNorm, MapStyle  # noqa: E402
 
 
 def _can_render() -> bool:
-    code = ("from vtkmodules.vtkRenderingCore import vtkRenderWindow; import vtkmodules.vtkRenderingOpenGL2; "
-            "w = vtkRenderWindow(); w.SetOffScreenRendering(1); print(int(w.SupportsOpenGL()))")
-    try:
-        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return r.returncode == 0 and r.stdout.strip().endswith("1")
+    """The interface's own check: a test drawing in a separate process."""
+    return vtk3d.opengl_available()[0]
 
 
 RENDER = _can_render()

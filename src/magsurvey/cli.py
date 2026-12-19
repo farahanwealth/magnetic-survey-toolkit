@@ -472,22 +472,52 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_probe_3d(a):
-    """Print 'opengl 1' if VTK can render here, else 'opengl 0' and the reason.
-    Run in a separate process by the interface: a driver without OpenGL 3.2 may
-    abort the process instead of raising an error."""
+    """Print 'opengl 1' if VTK can really draw here, else 'opengl 0' and the
+    reason. It draws a small red sphere off screen and checks the pixels: VTK's
+    own SupportsOpenGL() was found to answer yes on a machine that cannot draw.
+    Run in a separate process by the interface, because a driver without
+    OpenGL 3.2 may abort the process instead of raising an error."""
     try:
+        import vtkmodules.vtkInteractionStyle  # noqa: F401
         import vtkmodules.vtkRenderingOpenGL2  # noqa: F401
-        from vtkmodules.vtkRenderingCore import vtkRenderWindow
+        from vtkmodules.util.numpy_support import vtk_to_numpy
+        from vtkmodules.vtkFiltersSources import vtkSphereSource
+        from vtkmodules.vtkRenderingCore import (
+            vtkActor, vtkPolyDataMapper, vtkRenderer, vtkRenderWindow, vtkWindowToImageFilter,
+        )
     except Exception as exc:  # noqa: BLE001
         print(f"opengl 0 PyVista/VTK is not available ({type(exc).__name__})")
         return 0
-    w = vtkRenderWindow()
-    w.SetOffScreenRendering(1)
-    ok = bool(w.SupportsOpenGL())
-    w.Finalize()
-    print("opengl 1" if ok else "opengl 0 the graphics driver does not offer OpenGL 3.2")
+    window = vtkRenderWindow()
+    window.SetOffScreenRendering(1)
+    if not window.SupportsOpenGL():
+        print("opengl 0 the graphics driver does not offer OpenGL 3.2")
+        return 0
+    sphere = vtkSphereSource()
+    mapper = vtkPolyDataMapper()
+    mapper.SetInputConnection(sphere.GetOutputPort())
+    actor = vtkActor()
+    actor.SetMapper(mapper)
+    actor.GetProperty().SetColor(1.0, 0.0, 0.0)
+    actor.GetProperty().SetAmbient(1.0)
+    actor.GetProperty().SetDiffuse(0.0)
+    renderer = vtkRenderer()
+    renderer.SetBackground(0.0, 0.0, 0.0)
+    renderer.AddActor(actor)
+    window.AddRenderer(renderer)
+    window.SetSize(64, 64)
+    window.Render()
+    grab = vtkWindowToImageFilter()
+    grab.SetInput(window)
+    grab.Update()
+    img = vtk_to_numpy(grab.GetOutput().GetPointData().GetScalars())
+    window.Finalize()
+    red = int(((img[:, 0] > 150) & (img[:, 1] < 80) & (img[:, 2] < 80)).sum()) if img.size else 0
+    if red < 50:
+        print("opengl 0 a test drawing came out empty (no working OpenGL 3.2)")
+    else:
+        print("opengl 1")
     return 0
-
 
 def main(argv: list[str] | None = None) -> int:
     # Windows consoles/pipes may use a legacy code page (cp1252) that cannot encode
