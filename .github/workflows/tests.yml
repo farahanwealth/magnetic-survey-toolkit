@@ -26,7 +26,31 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[gui,geo,viz3d,dev]"
-          # failed tests become annotations on the commit, readable without opening the log
-          pip install pytest-github-actions-annotate-failures
       - name: Test
-        run: pytest -q -rfE
+        run: pytest -q -rfE --junitxml=test-results.xml
+      # Every failure and error (also those while a test is set up or torn down) becomes
+      # an annotation on the commit, readable without opening the log.
+      - name: Failures as annotations
+        if: failure()
+        shell: python
+        run: |
+          import os
+          import xml.etree.ElementTree as ET
+
+          def esc(s):
+              return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          if not os.path.exists("test-results.xml"):
+              print("::error title=pytest::no test results were written: the test process stopped before the end")
+              raise SystemExit(0)
+          bad = []
+          for case in ET.parse("test-results.xml").iter("testcase"):
+              for kind in ("failure", "error"):
+                  for el in case.findall(kind):
+                      name = f"{case.get('classname')}.{case.get('name')}"
+                      text = (el.get("message") or "") + "\n" + (el.text or "")
+                      bad.append((name, text))
+          for name, text in bad[:10]:
+              print(f"::error title={esc(name)}::{esc(text[-3500:])}")
+          if not bad:
+              print("::error title=pytest::the tests failed, but no failing test was recorded")
