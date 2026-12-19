@@ -263,6 +263,19 @@ def test_theme_switch_restyles_the_interface(app):
     w.close()
 
 
+def test_app_starts_where_matplotlib_sees_no_display(app, monkeypatch):
+    """On a Linux server matplotlib reports 'headless'. The interface must still
+    start after another library (PyVista) has imported pyplot."""
+    import matplotlib.cbook as cbook
+    import matplotlib.pyplot as plt
+
+    from magsurvey.gui.app import create_app
+
+    plt.switch_backend("agg")
+    monkeypatch.setattr(cbook, "_get_running_interactive_framework", lambda: "headless")
+    assert create_app() is app
+
+
 def test_new_project_dialog_validates_name_and_location(app, tmp_path):
     from magsurvey.gui.dialogs.new_project import NewProjectDialog
 

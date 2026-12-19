@@ -12,7 +12,7 @@ solution, an exact identity, an independently written implementation (Harmonica,
 ppigrf), or a synthetic dataset whose truth is known. Running without error is
 not verification.
 
-**Test suite status:** 315 tests, all passing
+**Test suite status:** 316 tests, all passing
 (`pytest -q`, 2–2.5 minutes). Oracle tests run when Harmonica, ppigrf and PyKrige are installed;
 they were run. The real-data results below come from scripts run on the downloaded
 files, which are not part of the test suite. The tests that came from them use

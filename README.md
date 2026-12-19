@@ -124,7 +124,7 @@ node-registered with row 0 at the south. Details: [docs/theory/conventions.md](d
 
 ## Validation
 
-Validation covers 315 automated tests. Highlights from measured results:
+Validation covers 316 automated tests. Highlights from measured results:
 
 - Prism model vs Harmonica: agreement to 1e-14.
 - Vertical derivative, upward continuation and RTP vs analytical fields: errors below 1% of peak.

@@ -54,6 +54,13 @@ versioning: [SemVer](https://semver.org/).
   levelling report gives `network_parts` > 1, and the network methods warn that the groups' levels
   relative to each other are not fixed by any crossover.
 
+### Fixed
+- The interface no longer sets matplotlib's pyplot backend to Qt (its figures draw on their own Qt
+  canvases). Doing so failed where matplotlib sees no display, such as a Linux test server, once
+  PyVista had imported pyplot first.
+- The test workflow turns every failing test, including errors while a test is set up or torn
+  down, into an annotation on the commit.
+
 ## [0.1.1] — 2026-12-12
 
 The first release with a downloadable Windows application. It also brings the work

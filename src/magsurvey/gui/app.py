@@ -6,10 +6,12 @@ import sys
 
 
 def create_app(argv: list[str] | None = None):
-    """The QApplication with the toolkit's style (theme, fonts, icon) applied."""
-    import matplotlib
+    """The QApplication with the toolkit's style (theme, fonts, icon) applied.
 
-    matplotlib.use("QtAgg")
+    Every figure in the interface is drawn on its own Qt canvas, so matplotlib's
+    pyplot backend is left alone. (Forcing it to Qt failed where matplotlib sees no
+    display, such as a Linux test server, as soon as a library such as PyVista
+    had imported pyplot first.)"""
     from PySide6.QtWidgets import QApplication
 
     from magsurvey.gui import theme as th
