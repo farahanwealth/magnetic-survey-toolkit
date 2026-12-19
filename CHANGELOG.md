@@ -32,10 +32,12 @@ versioning: [SemVer](https://semver.org/).
   card with PyVista/VTK (`viz/vtk3d.py`): smooth rotation, zoom and pan, the value under the mouse in
   the status bar, camera presets, contours on the relief, axes labelled in true units at round
   numbers, and export in print style. Where OpenGL 3.2 is missing, a simpler matplotlib view
-  (`viz/scene3d.py`) is used instead and the tab says why; the check runs in a separate process
-  (`magsurvey probe-3d`) so that a bad driver cannot take the program down.
+  (`viz/scene3d.py`) is used instead and the tab says why. The check is a small test drawing
+  whose pixels are counted, in a separate process (`magsurvey probe-3d`), so that a bad driver
+  cannot take the program down; VTK's own report of OpenGL support proved unreliable.
 - `magsurvey selftest` also runs kriging, equivalent sources, the simple 3D drawing and, where
-  possible, the three GPU 3D views with picking (9 checks with the interface); `selftest --screen`
+  possible, the three GPU 3D views with picking, drawn in a separate process (`probe-3d --views`;
+  9 checks with the interface); `selftest --screen`
   opens the program on the screen and checks that the 3D tab starts on the graphics card.
 - New optional dependency group `viz3d` (PyVista, pyvistaqt), included in the Windows application.
   The build keeps only the 37 VTK modules the 3D view loads (plus a small margin), not all 156: the

@@ -1,6 +1,14 @@
 """The GPU 3D scenes (PyVista/VTK): meshes, colours, axes in true units, the
-camera framing, picking and the value read-out. Rendering tests run only where
-the interface's OpenGL check (a test drawing in a separate process) succeeds."""
+camera framing, picking and the value read-out.
+
+Drawing tests run only where the interface's OpenGL check (a test drawing in a
+separate process) succeeds, and each draws in a fresh process of its own: on a
+Linux test server VTK could draw from a process with only VTK loaded but quit the
+whole test run when drawing next to Qt. A crash now fails one test, with its
+output, instead of ending the run."""
+
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -19,6 +27,12 @@ def _can_render() -> bool:
 
 RENDER = _can_render()
 needs_gl = pytest.mark.skipif(not RENDER, reason="no OpenGL 3.2 on this machine")
+
+
+def run_isolated(name: str, *args: str) -> None:
+    """Run the drawing check ``name`` of this file in a fresh Python process."""
+    r = subprocess.run([sys.executable, __file__, name, *args], capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, f"{name} failed (exit code {r.returncode}):\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}"
 
 
 def grid(nx=61, ny=41, gap=False) -> GridDataset:
@@ -95,6 +109,10 @@ def _plotter():
 
 @needs_gl
 def test_relief_scene_true_units_framing_and_picking():
+    run_isolated("check_relief")
+
+
+def check_relief():
     g = grid()
     pl = _plotter()
     scene = vtk3d.draw_relief(pl, g, MapStyle(), exaggeration=2.0)
@@ -130,6 +148,10 @@ def test_relief_scene_true_units_framing_and_picking():
 
 @needs_gl
 def test_depth_scene_picks_the_sphere_under_the_plane():
+    run_isolated("check_depths")
+
+
+def check_depths():
     g = grid()
     depths = {"Euler SI=3": (np.array([1300.0, 1150.0]), np.array([2200.0, 2100.0]), np.array([60.0, 30.0]))}
     pl = _plotter()
@@ -151,6 +173,10 @@ def test_depth_scene_picks_the_sphere_under_the_plane():
 @needs_gl
 @pytest.mark.parametrize("preset", ["top", "south", "west"])
 def test_camera_presets(preset):
+    run_isolated("check_camera", preset)
+
+
+def check_camera(preset):
     pl = _plotter()
     scene = vtk3d.draw_readings(pl, survey(), MapStyle(), exaggeration=5.0)
     vtk3d.set_camera(pl, preset, scene.fit_points)
@@ -162,3 +188,8 @@ def test_camera_presets(preset):
     else:
         assert direction[0] > 0.9  # looking east
     pl.close()
+
+
+if __name__ == "__main__":  # a drawing check, run by run_isolated in a fresh process
+    {"check_relief": check_relief, "check_depths": check_depths, "check_camera": check_camera}[sys.argv[1]](
+        *sys.argv[2:])

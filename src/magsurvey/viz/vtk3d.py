@@ -50,16 +50,44 @@ def probe_command() -> list[str]:
     return [sys.executable, "-m", "magsurvey.cli", "probe-3d"]
 
 
+def _run_probe(extra: list[str], timeout: float):
+    import subprocess
+    import sys
+
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    return subprocess.run(probe_command() + extra, capture_output=True, text=True, timeout=timeout,
+                          creationflags=flags)
+
+
+def gpu_views_check(timeout: float = 180.0) -> tuple[bool, bool, str]:
+    """(OpenGL usable, all three 3D views drawn, reason): draws the views on
+    synthetic data in a separate process, where a VTK crash cannot take the caller
+    down. Used by the self-test."""
+    import subprocess
+
+    try:
+        r = _run_probe(["--views"], timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, False, f"the OpenGL check could not run ({type(exc).__name__})"
+    lines = {ln.split(" ", 1)[0]: ln for ln in r.stdout.splitlines() if ln.startswith(("opengl ", "views "))}
+    gl = lines.get("opengl", "").split(" ", 2)
+    if len(gl) < 2 or gl[1] != "1":
+        reason = gl[2] if len(gl) > 2 else "the OpenGL check failed (the graphics driver may not offer OpenGL 3.2)"
+        return False, False, reason
+    v = lines.get("views", "").split(" ", 2)
+    if len(v) >= 2 and v[1] == "1":
+        return True, True, ""
+    return True, False, (v[2] if len(v) > 2 else f"the drawing process stopped (exit code {r.returncode})")
+
+
 def opengl_available(timeout: float = 90.0) -> tuple[bool, str]:
     """(usable, reason if not): whether VTK can render on this computer, checked
     in a separate process (a driver without OpenGL 3.2 may abort the process
     that tries, instead of raising an error)."""
     import subprocess
-    import sys
 
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
-        r = subprocess.run(probe_command(), capture_output=True, text=True, timeout=timeout, creationflags=flags)
+        r = _run_probe([], timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, f"the OpenGL check could not run ({type(exc).__name__})"
     lines = [ln for ln in r.stdout.splitlines() if ln.startswith("opengl ")]

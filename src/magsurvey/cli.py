@@ -272,35 +272,14 @@ def cmd_selftest(a):
                 f"({e.report['sources']} sources), 3D relief drawn")
 
     def gpu3d():
-        from magsurvey.viz.vtk3d import opengl_available
+        from magsurvey.viz.vtk3d import gpu_views_check
 
-        ok, why = opengl_available()
-        if not ok:
+        opengl, views, why = gpu_views_check()
+        if not opengl:
             return f"the simple 3D view will be used here: {why}"
-        import pyvista as pv
-
-        from magsurvey.viz import vtk3d
-        from magsurvey.viz.maps import MapStyle
-
-        g, an = state["grid"], state["anomaly"]
-        x0, y0 = g.x0 + g.dx * g.nx / 2, g.y0 + g.dy * g.ny / 2
-        depths = {"test": (np.array([x0, x0 + 20.0]), np.array([y0, y0 - 15.0]), np.array([12.0, 25.0]))}
-        views = (("relief", lambda pl: vtk3d.draw_relief(pl, g, MapStyle(), contours=True)),
-                 ("depths", lambda pl: vtk3d.draw_depths(pl, g, 2.0, depths, MapStyle(), exaggeration=3.0)),
-                 ("readings", lambda pl: vtk3d.draw_readings(pl, an, MapStyle(), exaggeration=10.0)))
-        for name, draw in views:  # every view, so that a missing VTK module shows up here
-            pl = pv.Plotter(off_screen=True, window_size=(400, 300))
-            try:
-                scene = draw(pl)
-                vtk3d.set_camera(pl, "oblique", scene.fit_points, scene.reserve_bottom)
-                img = pl.screenshot(str(work / f"gpu_{name}.png"), return_img=True)
-                w, h = pl.renderer.GetSize()
-                vtk3d.pick(pl.renderer, scene, w // 2, h // 2)
-            finally:
-                pl.close()
-            if float(img.std()) < 5:
-                raise RuntimeError(f"the GPU 3D view drew nothing ({name})")
-        return "relief, depths and readings drawn on the GPU (OpenGL)"
+        if not views:
+            raise RuntimeError(f"OpenGL works, but drawing the 3D views failed: {why}")
+        return "relief, depths and readings drawn on the GPU (in a separate process)"
 
     def geotiff():
         from magsurvey.io.grids import read_raster, write_raster
@@ -467,6 +446,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="open the interface on the screen and check the GPU 3D view (a window appears briefly)")
     s.set_defaults(func=cmd_selftest)
     s = sub.add_parser("probe-3d", help="check whether the GPU 3D view (OpenGL 3.2) can be used on this computer")
+    s.add_argument("--views", action="store_true", help="also draw the three 3D views and pick a point")
     s.set_defaults(func=cmd_probe_3d)
     return ap
 
@@ -515,9 +495,53 @@ def cmd_probe_3d(a):
     red = int(((img[:, 0] > 150) & (img[:, 1] < 80) & (img[:, 2] < 80)).sum()) if img.size else 0
     if red < 50:
         print("opengl 0 a test drawing came out empty (no working OpenGL 3.2)")
-    else:
-        print("opengl 1")
+        return 0
+    print("opengl 1", flush=True)
+    if getattr(a, "views", False):
+        try:
+            _draw_views_check()
+            print("views 1")
+        except Exception as exc:  # noqa: BLE001
+            print(f"views 0 {type(exc).__name__}: {exc}")
     return 0
+
+
+def _draw_views_check() -> None:
+    """Draw the relief (with contours), the depth view (with spheres) and survey
+    lines on synthetic data off screen, and pick a point in each: every VTK module
+    the 3D tab needs is loaded, so a missing one shows up here."""
+    import numpy as np
+    import pandas as pd
+    import pyvista as pv
+
+    from magsurvey.core.dataset import ColumnRoles, DatasetMeta, FieldKind, GridDataset, SurveyDataset
+    from magsurvey.viz import vtk3d
+    from magsurvey.viz.maps import MapStyle
+
+    yy, xx = np.mgrid[0:41, 0:61].astype(float)
+    meta = DatasetMeta(name="check", field_kind=FieldKind.ANOMALY, field_unit="nT", xy_unit="metre")
+    g = GridDataset(40 * np.exp(-((xx - 30) ** 2 + (yy - 20) ** 2) / 60.0) - 5, 0.0, 0.0, 10.0, 10.0, meta)
+    rows = [(1000 + k, x, k * 100.0, 80 + 0.02 * x, np.sin(x / 60.0) * 10)
+            for k in range(3) for x in np.arange(0, 500, 10.0)]
+    sv = SurveyDataset(data=pd.DataFrame(rows, columns=["line", "x", "y", "z", "tmi"]),
+                       roles=ColumnRoles(x="x", y="y", field="tmi", elevation="z", line="line"), meta=meta)
+    depths = {"check": (np.array([300.0, 200.0]), np.array([200.0, 150.0]), np.array([30.0, 15.0]))}
+    views = (("relief", lambda pl: vtk3d.draw_relief(pl, g, MapStyle(), contours=True)),
+             ("depths", lambda pl: vtk3d.draw_depths(pl, g, 2.0, depths, MapStyle(), exaggeration=3.0)),
+             ("readings", lambda pl: vtk3d.draw_readings(pl, sv, MapStyle(), exaggeration=10.0)))
+    for name, draw in views:
+        pl = pv.Plotter(off_screen=True, window_size=(400, 300))
+        try:
+            scene = draw(pl)
+            vtk3d.set_camera(pl, "oblique", scene.fit_points, scene.reserve_bottom)
+            img = pl.screenshot(return_img=True)
+            w, h = pl.renderer.GetSize()
+            vtk3d.pick(pl.renderer, scene, w // 2, h // 2)
+        finally:
+            pl.close()
+        if float(img.std()) < 5:
+            raise RuntimeError(f"the {name} view came out empty")
+
 
 def main(argv: list[str] | None = None) -> int:
     # Windows consoles/pipes may use a legacy code page (cp1252) that cannot encode

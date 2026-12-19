@@ -141,7 +141,13 @@ for display only (800 nodes a side in the GPU view, 160 in the simple view).
 | Camera presets: from above (north up), from the south, from the west | directions within 25° |
 
 The interface tests check the simple view (they run without a screen), and the
-self-test draws the GPU view off screen where it can. On the development machine
+self-test draws the GPU views off screen where it can. Whether OpenGL can be used is
+decided by a small test drawing (a red sphere, whose pixels are counted), not by
+asking VTK: on a computer without OpenGL, VTK reported support and then crashed
+when drawing. All GPU drawing in the tests and the self-test happens in a fresh
+process of its own, so a driver crash fails one check, with its output, instead of
+ending the test run (on a Linux test server, VTK could draw in a process holding
+only VTK but ended the test run when it drew next to Qt). On the development machine
 (AMD Radeon, OpenGL 4.6, 150 % display scaling) every view was also driven and
 photographed in a real window. Three driver and display problems found there are
 handled: depth peeling and screen-space sphere points draw nothing on that driver
