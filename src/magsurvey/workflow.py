@@ -57,7 +57,8 @@ STAGES: tuple[Stage, ...] = (
           "Interpolate the readings onto a regular grid, then clean line-parallel noise.",
           (("Make a grid", ("gridding.grid", "gridding.from_lattice")),
            ("Advanced interpolation", ("gridding.kriging", "gridding.equivalent_sources")),
-           ("Clean the grid", ("corrections.microlevelling",))),
+           ("Clean the grid", ("corrections.microlevelling",)),
+           ("Cut out an area", ("gridding.window",))),
           needs="survey"),
     Stage("enhance", 5, "Enhance", "Enhance",
           "Transforms and filters that make sources easier to see.",
@@ -77,8 +78,10 @@ STAGES: tuple[Stage, ...] = (
            ("Compare and sample", ("analysis.profile", "analysis.sample_grid", "analysis.grid_difference"))),
           needs="grid"),
     Stage("model", 7, "Model", "Model",
-          "Forward-model synthetic data, to test methods on a known answer.",
-          (("Synthetic data", ("modelling.synthetic_survey", "modelling.synthetic_grid")),)),
+          "Draw bodies under a profile, invert a grid for susceptibility, or make synthetic data with a known answer.",
+          (("Under a profile", ("modelling.profile_model",)),
+           ("Under a grid", ("modelling.invert_susceptibility", "modelling.depth_slice")),
+           ("Synthetic data", ("modelling.synthetic_survey", "modelling.synthetic_grid")))),
     Stage("report", 8, "Report & export", "Report",
           "Export datasets and figures, write the processing report, save a replayable recipe.",
           actions=("export_dataset", "report_html", "report_pdf", "export_recipe")),
@@ -90,13 +93,16 @@ STAGE_BY_KEY = {s.key: s for s in STAGES}
 DIALOG_OPERATIONS = {"io.import_table": "import_table", "io.import_grid": "import_grid",
                      "io.import_iaga2002": "import_iaga2002"}
 
+#: Operations that are done by drawing in a view of their own rather than by filling in a form.
+EDITOR_OPERATIONS = {"modelling.profile_model": "section_editor"}
+
 #: Titles and one-line descriptions of interface actions (dialogs).
 ACTIONS: dict[str, tuple[str, str]] = {
-    "import_table": ("Import survey table…", "CSV, TXT, XYZ or ASEG-GDF2 (.dat + .dfn) points: column roles "
+    "import_table": ("Import survey table…", "CSV, TXT, XYZ, ASEG-GDF2 (.dat + .dfn) or Geosoft database (.gdb): column roles "
                                              "are suggested for you."),
     "import_iaga2002": ("Import observatory data (IAGA-2002)…", "A geomagnetic observatory as the base station "
                                                                 "(INTERMAGNET, USGS, BGS): UTC times and total field."),
-    "import_grid": ("Import grid…", "GeoTIFF, ESRI ASCII or Surfer grid."),
+    "import_grid": ("Import grid…", "GeoTIFF, ESRI ASCII, Surfer or Geosoft grid."),
     "export_dataset": ("Export selected dataset…", "CSV, XYZ, GeoPackage, GeoTIFF/ASC/GRD or a figure."),
     "report_html": ("Processing report (HTML)…", "Every step, parameter and warning, with maps."),
     "report_pdf": ("Processing report (PDF)…", "The same report as a PDF."),
@@ -245,6 +251,16 @@ LEARN: dict[str, Learn] = {
         ("Refused if the points are not on a regular lattice. A lattice in degrees gives a grid in degrees, and "
          "transforms need metres: project the points and use 'Grid survey data' instead.",),
         ("Every node equals an input value; there is no smoothing.",),
+        theory=_T3),
+    "gridding.window": Learn(
+        ("Invert, filter or map one target of a large survey. A 3-D inversion of a whole survey is slow and spends "
+         "its cells on ground you are not asking about.",),
+        ("Leave a margin: the window should be several times wider than the depth you expect, and should show the "
+         "field returning to its background level on all sides.",
+         "Reduce to the pole, take derivatives and continue upward before cutting: these transforms are least "
+         "reliable near an edge, and cutting makes new edges.",
+         "The regional field inside a small window is close to a plane. It is still there: cutting does not remove it."),
+        ("Nothing is interpolated: each node has the same value as in the full grid.",),
         theory=_T3),
     "gridding.kriging": Learn(
         ("Irregularly spaced readings (ground stations, compilations), or when you need to know how well each "
@@ -404,7 +420,9 @@ LEARN: dict[str, Learn] = {
         ("Compare with a profile drawn on the map (Map ▸ Profile).",),
         theory=_T5),
     "analysis.sample_grid": Learn(
-        ("Compare gridded and observed values at the survey points.",),
+        ("Compare gridded and observed values at the survey points.",
+         "Measure a grid's real error: grid the traverse lines only, then sample that grid at the tie lines it has "
+         "not seen. Use the result as the data error of a 3-D inversion."),
         ("Points outside the grid or in blanked areas get no value.",),
         ("The difference between the sampled and observed values shows the gridding error.",),
         theory=_T3),
@@ -412,6 +430,38 @@ LEARN: dict[str, Learn] = {
         ("Compare two processing choices (A − B), e.g. two gridding methods, or a filter's input and output.",),
         ("Both grids must have the same geometry.",),
         ("The difference should contain only what you expected the processing to change.",),
+        theory=_T5),
+    "modelling.profile_model": Learn(
+        ("Test a geological idea: would this dyke, sill or contact cause the anomaly on this line?",
+         "Estimate the depth, dip and susceptibility of one body after RTP, edges and depth estimates have shown where it is.",
+         "Use lines that cross the structure at right angles, over anomalies that are long along strike."),
+        ("A good fit does not prove a model: different shapes give the same anomaly. Susceptibility trades off against "
+         "width, and depth against size.",
+         "The main field's direction and the sensor height must be right, or the bodies come out wrong.",
+         "Fit in steps: susceptibility, then position, then shape. A shape fit from a poor start gives a poor model.",
+         "A short anomaly modelled as an endless (2-D) body comes out too shallow and too weak: give it ends."),
+        ("The misfit should look like noise, without a pattern that follows the anomaly.",
+         "Change the dip or depth by hand and fit again: what still fits shows how little the data say about it.",
+         "Compare the susceptibility with measured values for the rock you have in mind."),
+        expects=("anomaly", "residual"), theory=_T5),
+    "modelling.invert_susceptibility": Learn(
+        ("See where magnetic rock could lie under a grid, without choosing bodies beforehand.",
+         "Find targets: position on the map, rough depth and outline of the strong parts."),
+        ("The result is blurred: sharp contacts become smooth, and the peak lies deeper than the body's middle.",
+         "The zero level matters most. A leftover regional becomes a deep slab: separate the regional first.",
+         "Rock magnetised against the field (reversed remanence) cannot be modelled with susceptibility above 0: the "
+         "result then fits well and is wrong. Run it again with a lowest susceptibility of -1 and compare.",
+         "Give the real data error: the assumed 2 % of the range is often too much and makes the model too deep. "
+         "With tie lines you can measure it: grid without them, then sample the grid at the survey points.",
+         "Do not compute tonnages from it, or read a rock's susceptibility: deep bodies come out wide and weak."),
+        ("Look at the misfit map: it should be noise. Leftover anomalies mean that the model cannot explain them.",
+         "Repeat with twice and half the data error, and another depth: trust only what stays.",
+         "Try the same settings on a synthetic grid with a body like the one you found."),
+        expects=("anomaly", "residual"), theory=_T5),
+    "modelling.depth_slice": Learn(
+        ("Map or export one layer of a 3-D model, or compare it with a derivative or an edge map.",),
+        ("Values at neighbouring depths are tied together by the smoothness: a slice is not independent evidence.",),
+        ("Compare slices above and below: a real body changes gradually.",),
         theory=_T5),
     "modelling.synthetic_survey": Learn(
         ("Test a processing chain on data whose answer you know.",),
@@ -427,6 +477,9 @@ LEARN: dict[str, Learn] = {
 
 #: Extra words that find an operation in the command palette (abbreviations students use).
 KEYWORDS: dict[str, str] = {
+    "modelling.profile_model": "section 2d 2.5d 2.75d forward modelling dyke dike body polygon talwani gm-sys fit inversion profile",
+    "modelling.invert_susceptibility": "3d inversion voxel mag3d ubc susceptibility model li oldenburg",
+    "modelling.depth_slice": "layer slice voxel level plan",
     "transforms.reduce_to_pole": "rtp pole reduction",
     "transforms.reduce_to_equator": "rte equator reduction low latitude",
     "transforms.vertical_derivative": "vd 1vd 2vd fvd dz vertical gradient",
@@ -453,6 +506,7 @@ KEYWORDS: dict[str, str] = {
     "analysis.power_spectrum": "spectrum raps fft depth spector grant",
     "gridding.grid": "grid gridding interpolate minimum curvature",
     "gridding.from_lattice": "lattice xyz exact grid points",
+    "gridding.window": "window crop clip cut out subset part area rectangle extract grid",
     "gridding.kriging": "kriging variogram geostatistics uncertainty standard deviation grid",
     "gridding.equivalent_sources": "equivalent sources heights drape upward continuation harmonic grid",
     "qc.run_checks": "qc spikes noise gaps quality",

@@ -66,6 +66,12 @@ def test_repeated_extreme_value_is_detected_as_nodata():
     assert repeated_extreme(v) == (500.0, 600)
     assert repeated_extreme(rng.normal(0, 1, 10000)) is None  # continuous data: nothing
     assert repeated_extreme(np.repeat([19, 104, 888, 999], 50)) is None  # codes are ignored
+    # coordinates: a straight line at the edge of the survey is not a no-data marker, a far value is
+    y = np.concatenate([np.full(500, 5180000.0), rng.uniform(5180000.0, 5188000.0, 20000)])
+    assert repeated_extreme(y) == (5180000.0, 500)  # (as a field value it would be suspicious)
+    assert repeated_extreme(y, isolated=True) is None
+    y[:500] = 0.0
+    assert repeated_extreme(y, isolated=True) == (0.0, 500)
 
 
 def write_emag_like(path, n_lon=60, n_lat=40, n_bad=150):

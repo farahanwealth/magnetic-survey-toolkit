@@ -7,13 +7,15 @@ Display conventions
   grid cells). Histogram equalisation is the usual default for magnetic maps
   because anomaly amplitudes are strongly skewed; the colour bar then has
   non-linear tick spacing.
-* **Colour maps**: the default is ``viridis``, perceptually uniform: its
-  lightness rises steadily, so no false edges appear and it reads with
-  colour-vision deficiency (Crameri et al., 2020). Diverging ``RdBu_r`` is the
-  default for zero-centred quantities (derivatives, residuals). The rainbows
-  (``magrainbow``, ``turbo``) remain for comparison with published aeromagnetic
-  maps; their lightness jumps (around yellow and cyan) show as boundaries that
-  are not in the data. ``jet`` is not offered.
+* **Colour maps**: the default is ``magrainbow``, the conventional colour scale
+  of published aeromagnetic maps: blue lows through green and yellow to red and
+  magenta highs, shown with histogram equalisation and sun shading. Its
+  lightness does not rise steadily: the bright yellow and cyan bands can read as
+  boundaries that are not in the data (Crameri et al., 2020), so the perceptually
+  uniform ``viridis``, ``cividis`` and ``magma`` are offered for checking
+  whether an edge is real. Diverging ``RdBu_r`` is the default for zero-centred
+  quantities (derivatives, residuals). ``jet`` is not offered. In the
+  interface, the user's last choice becomes their default.
 * **Sun shading** (hill-shading) emphasises gradients and lineaments; the
   illumination azimuth biases which strikes are enhanced, so try several.
 * Synthetic datasets are watermarked "SYNTHETIC".
@@ -31,6 +33,7 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.colors import LightSource
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
+from matplotlib.text import Text
 
 from magsurvey.core.dataset import GridDataset, SurveyDataset
 
@@ -43,8 +46,13 @@ MAGRAINBOW = [(0.00, "#0000b4"), (0.08, "#0050ff"), (0.16, "#00b4ff"), (0.24, "#
 if "magrainbow" not in matplotlib.colormaps:
     matplotlib.colormaps.register(mcolors.LinearSegmentedColormap.from_list("magrainbow", MAGRAINBOW, N=256))
 
-#: Perceptually uniform maps first; the rainbows last, for comparison with published maps.
-COLORMAPS = ("viridis", "cividis", "magma", "gray", "RdBu_r", "coolwarm", "magrainbow", "turbo", "Spectral_r")
+#: The default colour scale: the conventional colours of published aeromagnetic maps.
+DEFAULT_CMAP = "magrainbow"
+#: The default for zero-centred quantities (derivatives, residuals): diverging about zero.
+DEFAULT_SIGNED_CMAP = "RdBu_r"
+#: The standard aeromagnetic colours first, then the perceptually uniform maps, the
+#: diverging ones and the other rainbows.
+COLORMAPS = ("magrainbow", "viridis", "cividis", "magma", "gray", "RdBu_r", "coolwarm", "turbo", "Spectral_r")
 #: Not perceptually uniform: their lightness does not rise steadily.
 RAINBOWS = ("magrainbow", "turbo", "Spectral_r")
 STRETCHES = ("histeq", "linear", "symmetric")
@@ -78,7 +86,7 @@ class HistEqNorm(mcolors.Normalize):
 
 @dataclass
 class MapStyle:
-    cmap: str = "viridis"
+    cmap: str = DEFAULT_CMAP
     stretch: str = "histeq"
     clip_percent: tuple[float, float] = (1.0, 99.0)
     contour_interval: float | None = None
@@ -97,10 +105,15 @@ class MapStyle:
     grid_lines: bool = False
     #: Draw a longitude/latitude graticule (needs a declared projected CRS).
     graticule: bool = False
+    #: Fixed colour limits (a linear scale), e.g. to compare the layers of a 3-D model.
+    limits: tuple[float, float] | None = None
     extra: dict = field(default_factory=dict)
 
 
 def _norm_for(values: np.ndarray, style: MapStyle):
+    if style.limits is not None:
+        lo, hi = style.limits
+        return mcolors.Normalize(lo, hi if hi > lo else lo + 1.0)
     v = values[np.isfinite(values)]
     if v.size == 0:
         return mcolors.Normalize(0, 1)
@@ -187,21 +200,35 @@ def nice_length(span: float) -> float:
 
 
 def add_scale_bar(ax: Axes, xy_unit: str) -> None:
+    """A scale bar in the lower left corner. It follows the view: after a zoom it has a
+    new length and stays in its corner."""
     if xy_unit not in ("metre", "m", "foot", "US survey foot"):
         return
-    x0, x1 = ax.get_xlim()
-    y0, y1 = ax.get_ylim()
-    length = nice_length(abs(x1 - x0))
-    xs = x0 + 0.05 * (x1 - x0)
-    ys = y0 + 0.05 * (y1 - y0)
-    h = 0.012 * (y1 - y0)
-    ax.add_patch(Rectangle((xs - 0.01 * (x1 - x0), ys - 0.012 * (y1 - y0)), length + 0.02 * (x1 - x0),
-                           0.07 * (y1 - y0), facecolor="white", alpha=0.75, edgecolor="none", zorder=9))
-    ax.add_patch(Rectangle((xs, ys), length, h, facecolor="k", edgecolor="k", zorder=10))
     unit = "m" if xy_unit in ("metre", "m") else "ft"
-    label = f"{length / 1000:g} km" if (unit == "m" and length >= 1000) else f"{length:g} {unit}"
-    ax.text(xs + length / 2, ys + 2.2 * h, label, ha="center", va="bottom", fontsize=8, zorder=10,
-            bbox=dict(facecolor="white", alpha=0.7, edgecolor="none", pad=1))
+    back = Rectangle((0, 0), 1, 1, facecolor="white", alpha=0.75, edgecolor="none", zorder=9)
+    bar = Rectangle((0, 0), 1, 1, facecolor="k", edgecolor="k", zorder=10)
+    text = Text(ha="center", va="bottom", fontsize=8, zorder=10,
+                bbox=dict(facecolor="white", alpha=0.7, edgecolor="none", pad=1))
+
+    def place(_ax=None) -> None:
+        (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
+        w, h = x1 - x0, y1 - y0
+        length = nice_length(abs(w))
+        xs, ys = x0 + 0.05 * w, y0 + 0.05 * h
+        back.set_bounds(xs - 0.01 * w, ys - 0.012 * h, length + 0.02 * w, 0.07 * h)
+        bar.set_bounds(xs, ys, length, 0.012 * h)
+        text.set_position((xs + length / 2, ys + 0.0264 * h))
+        text.set_text(f"{length / 1000:g} km" if (unit == "m" and length >= 1000) else f"{length:g} {unit}")
+
+    place()
+    for artist in (back, bar):
+        ax.add_patch(artist)
+    ax.add_artist(text)
+    for artist in (back, bar, text):
+        artist.set_clip_on(True)
+        artist.set_in_layout(False)  # or a bar left outside the view would shrink the map at every redraw
+    for limits in ("xlim_changed", "ylim_changed"):
+        ax.callbacks.connect(limits, place)
 
 
 def _nice_degree_step(span: float, max_lines: int = 7) -> float:
@@ -242,7 +269,7 @@ def add_graticule(ax: Axes, crs: str | None, color: str = "0.15") -> bool:
             near = 0.03 * (x1 - x0)
             ha = "left" if xb - x0 < near else "right" if x1 - xb < near else "center"
             ax.text(xb, y0, f"{round(abs(lo), 6):g}°{'E' if lo >= 0 else 'W'}", fontsize=7, ha=ha, va="bottom",
-                    zorder=11, bbox=pad)
+                    zorder=11, bbox=pad, clip_on=True).set_in_layout(False)
     lons = np.linspace(lon.min(), lon.max(), 200)
     for la in np.arange(np.ceil(lat.min() / lat_step) * lat_step, lat.max() + 1e-9, lat_step):
         xs, ys = inv.transform(lons, np.full_like(lons, la))
@@ -251,7 +278,7 @@ def add_graticule(ax: Axes, crs: str | None, color: str = "0.15") -> bool:
         # the bottom edge carries the longitude labels; avoid collisions in the corners
         if y0 + 0.05 * (y1 - y0) < yl < y1 - 0.02 * (y1 - y0):
             ax.text(x0, yl, f"{round(abs(la), 6):g}°{'N' if la >= 0 else 'S'}", fontsize=7, ha="left",
-                    va="center", zorder=11, bbox=pad)
+                    va="center", zorder=11, bbox=pad, clip_on=True).set_in_layout(False)
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
     return True
@@ -320,7 +347,7 @@ def plot_grid(ax: Axes, grid: GridDataset, style: MapStyle | None = None, points
     return mappable
 
 
-def plot_survey(ax: Axes, ds: SurveyDataset, *, color_by_field: bool = True, cmap: str = "viridis",
+def plot_survey(ax: Axes, ds: SurveyDataset, *, color_by_field: bool = True, cmap: str = DEFAULT_CMAP,
                 flag_column: str | None = None, marker_size: float = 4.0, title: str | None = None,
                 max_points: int = 150_000, graticule: bool = False):
     """Survey-location map coloured by the field values; flagged records circled.

@@ -12,8 +12,8 @@ solution, an exact identity, an independently written implementation (Harmonica,
 ppigrf), or a synthetic dataset whose truth is known. Running without error is
 not verification.
 
-**Test suite status:** 316 tests, all passing
-(`pytest -q`, 2–2.5 minutes). Oracle tests run when Harmonica, ppigrf and PyKrige are installed;
+**Test suite status:** 432 tests, all passing
+(`pytest -q`, about 8 minutes; 2.5 minutes in four parallel parts). Oracle tests run when Harmonica, ppigrf and PyKrige are installed;
 they were run. The real-data results below come from scripts run on the downloaded
 files, which are not part of the test suite. The tests that came from them use
 synthetic data built to reproduce what was found.
@@ -38,6 +38,11 @@ fraction, gain) for every real result.
 | Sphere = dipole | exact | 1e-12 | 1e-12 | Identity |
 | Dipping dyke, 20 vs 80 steps | convergence | < 2 % | 2 % | Stair-step discretisation |
 | f̂·ΔB vs exact \|F+ΔB\|−\|F\| | bound \|ΔB\|²/2F | satisfied | — | Second-order Taylor bound |
+| Polygon body with ends, rectangular, vs prism | same body, other formula | 1.8e-15 | 1e-13 | Both closed forms |
+| Polygon body crossed at an angle vs rotated block | same body, other formula | 1.7e-15 | 1e-12 | Both closed forms |
+| Trapezium vs a staircase of Harmonica prisms, 100 / 400 / 1600 steps | independent code | 1.2e-5 / 7.2e-7 / 4.5e-8 | 1e-4 at 400 | The difference falls 16-fold per 4 times finer steps: the staircase converges to the polygon |
+| Triangular body vs a direct sum of dipoles | direct summation | < 2e-3 | 2e-3 | Limited by the size of the summed cells |
+| Very long body with ends vs 2-D body | limit | 2.9e-8 | 1e-6 | The ends' effect falls with the square of their distance |
 
 ## IGRF-14
 
@@ -197,6 +202,68 @@ rather than the screen showing the view (corrected).
 | Euler, sphere at 250 m, SI = 3 | median depth 251.6 m (13 solutions) | 10 % |
 | Euler depth increases with SI | satisfied | — |
 | THD maxima vs true block edges (20 m cells) | median distance 0.12 m (192 maxima) | 40 m (2 cells) |
+
+## Profile models
+
+A synthetic profile with two bodies, a regional and 1 nT noise:
+
+| Fitted | Result | Truth |
+|---|---|---|
+| Susceptibility of the dyke / the block | 0.03998 / 0.01502 SI | 0.04 / 0.015 |
+| Regional: constant / slope | 12.005 nT / 0.0198 nT per m | 12 / 0.02 |
+| Position | within 0.04 m (dyke) and 0.28 m (block) | stated standard deviations 0.06–0.63 m |
+| Depth and susceptibility of the block | correlation 0.95, named in the result | — |
+
+These numbers hold because the shapes are right. With shapes that are not, see theory note
+5.7: on the example survey's gridded dyke (top at 10 m) four models with different shapes put
+the top at 12.0–13.4 m, and thickness and susceptibility cannot be separated.
+
+## 3-D susceptibility inversion
+
+**The solver** agrees with SciPy's bounded least squares (`lsq_linear`, BVLS) on a small problem to
+1e-5 of the largest susceptibility. Its forward operator, by FFT, equals the sum of prisms.
+
+**What it recovers.** One block (120 × 120 × 100 m, 0.05 SI), 1 % noise, default settings,
+inclinations 90°, 60° and 10°:
+
+| Depth of the block's centre | Depth of the strongest cell | Its susceptibility | Susceptibility × volume |
+|---|---|---|---|
+| 80 m | 116 m | 0.060–0.065 SI | 1.4–2.7 times the truth over all nine cases |
+| 130 m | 139–164 m | 0.020–0.022 SI | |
+| 200 m | 222 m | 0.007 SI | |
+
+On the map, the strongest cell lay on the block's centre in all nine. Place and rough depth can be
+used; susceptibility, volume and the faint deep parts cannot. The program says this with each result.
+
+**Reversed magnetisation.** The example survey holds a sphere, a dyke and a block magnetised against
+the field:
+
+| Run | Result |
+|---|---|
+| Susceptibility ≥ 0, data error 1 nT | misfit reached (1.05), model **wrong**: the strongest body, 0.14 SI at 75 m, lies at the survey's southern edge, where there is none; the sphere is at 44 m. The program warned about the depth of the lows, cells at the model's base, anomalies cut at the edge and the high susceptibility |
+| Susceptibility ≥ −1 SI, data error 1 nT | sphere at 23 m (true centre 18 m), 1 m off on the map; dyke on its strike, strongest at 75 m, near its base (true 10–70 m); reversed block −0.018 SI at 44 m (true 12–35 m), 22 m off on the map |
+
+The warning that compares the depth of the lows with a single induced body was calibrated on 6 shapes
+at 8 inclinations: no false alarm in 48 induced cases; 38 of 42 reversed cases found away from 30°
+inclination, and **none** at 30°.
+
+**Data error.** The sphere's depth came out as 38, 28 and 23 m for a data error of 5.3, 1.5 and
+0.6 nT. Overstating the error blurs the model and moves it down.
+
+**Noticing too large a data error.** With the right error, the misfit should have little pattern. The
+program measures it as the correlation between neighbouring cells and warns above 0.75. Three
+synthetic line surveys (200 m lines, two spheres, gridded at 50 m, so that the grid's true error is
+known; `examples/usgs_pea_ridge/misfit_pattern.py`) gave:
+
+| Data error used | Correlation | Strongest cell | Warned |
+|---|---|---|---|
+| half the true error | 0.11–0.21 | 1–10 % below the sphere's centre | no |
+| the true error | 0.59–0.66 | 23–33 % below | no, in all three |
+| twice | 0.77–0.87 | 23–55 % below | yes, in all three |
+| four times | 0.86–0.95 | 47–109 % below | yes, in all three |
+
+With eight times the error the correlation was 0.92–0.98, and one model put the body at the surface.
+The correlation is not 0 with the right error because a grid's own errors are alike between the lines.
 
 ## Reproducibility
 
@@ -451,6 +518,24 @@ from the project without a second copy in memory), the sampling step needed 13.5
 Each operation still copies the whole table to add its columns, so a step on 24
 million records needs two to three times the table's size.
 
+## Real data: Geosoft files of the USGS GeoDAWN survey
+
+The USGS publishes the airborne magnetic and radiometric data of its GeoDAWN survey (northwestern
+Great Basin, Nevada and California) as Geosoft files *and* in open formats, so the readers can be
+checked value by value.
+
+| Check | Result |
+|---|---|
+| Database of block A1: 2 914 257 records, 280 lines, 27 channels, against the published CSV | every numeric value equal (largest relative difference 5.2e-15), the same blanks |
+| Time channel (decimal hours) | within ±0.5 s of the CSV, which rounds to 1 s (400 000 records) |
+| 13 binary grids against the published GeoTIFFs and against Harmonica's reader | identical values, blanks, extent and CRS |
+| Import into a project | 20 s including the copy of the file; the first look takes 0.4 s |
+
+The test suite contains a small writer for both formats, which covers what these files do not:
+the other data types, both compressions, superseded blocks and damaged files. A test file written
+from the same description as the reader cannot prove that the description is right; the real files
+do, for what they contain.
+
 ## Real data: USGS Boulder observatory (IAGA-2002)
 
 Source: the USGS geomagnetism web service, one-minute data for BOU,
@@ -495,12 +580,47 @@ doi:10.17632/vyjc972kzb.2 (CC BY 4.0; not redistributed): an extract of EMAG2v3,
 | Lattice | 289 × 359 nodes at exactly 1/30° (2 arc-minutes), 100 % filled, despite 5-decimal coordinates |
 | Processing | projected to UTM 32N (auto), minimum curvature at 3.7 km: 360 × 291 nodes in 4.6 s; no-data regions blanked |
 
+## Real data: 3-D inversion over a mined orebody (USGS Pea Ridge)
+
+Source: McCafferty, A. E. (2016), USGS data release, <https://doi.org/10.5066/F78P5XM4> (public
+domain; not included in the repository). 210 688 records, helicopter, lines 400 m apart, flown in
+March 2014. Scripts, sources of the known geology and the full tables:
+[`examples/usgs_pea_ridge/`](../examples/usgs_pea_ridge/README.md). The criteria were written down
+before the first inversion.
+
+![The anomaly, a layer of the model and two sections, with the mapped ore](images/pea_ridge_inversion.png)
+
+*Black: the ore mapped in the mine (maps) and drilled (solid line in the sections; dashed: a published
+model). It was not used by the inversion.*
+
+| Check | Result | |
+|---|---|---|
+| Anomaly (IGRF-14) against the contractor's (IGRF-2010) | constant 36.5 nT, scatter 1.7 nT | |
+| Grid of the traverse lines against the tie lines it has not seen | 21.3 nT RMS, median 3.6 nT | |
+| Strongest cell within 400 m of the mapped ore's centre | 155 m, in all 12 runs | pass |
+| ... of the nearest public mine record, the first reference chosen | 571 m | **fail** |
+| Strike within 25° of N 60° E | 64–66° | pass |
+| Strongest cell at 400–1 500 m, data error left empty (87 nT assumed) | 1 684 m | **fail** |
+| ... data error measured on the tie lines (21 nT) | 1 442 m | pass |
+| Depth above which 10 % of the model lies: not less than 250 m | 1 081 m and 932 m | pass |
+| Profile model, top at 320–600 m | 419, 420 and 335 m with a free outline; 550–813 m with parallel sides | pass / mostly **fail** |
+| Profile model, 0.2–0.7 SI for a body 50–180 m wide | 1.4–12.7 SI | **fail** |
+
+- **The warning works on real data.** With the assumed error the misfit had a correlation of 0.89, and
+  the program advised a smaller error. Following the advice ends at 21.8 nT; the tie lines measure
+  21.3 nT. Neither uses the geology.
+- **The model is not the orebody.** Where the ore is 50–180 m wide, the model is 0.5–1.2 km wide (at half
+  its maximum, data error 21 nT). Below that it widens to 1.3 km, and it reaches 3 km. Vatankhah et al. (2023) inverted the same survey with a method that favours compact bodies;
+  their body reaches from 250 m to more than 4 km.
+- **The mapped ore at 0.5 SI gives 383 nT of the 3 811 nT observed.** Either the massive ore is much more
+  magnetic than the published samples (0.05–0.5 SI), or magnetic rock reaches far beyond the mapped
+  ore. The data cannot tell.
+
 ## Not yet validated / known gaps
 
 - **Few real files tested.** Real files tested so far:
-  - two airborne line-data sets from two contractors: USGS Santa Fe East (raw,
-    553 943 records) and Geoscience Australia's Yathong (reduced channels, 24
-    million records);
+  - three airborne line-data sets: USGS Santa Fe East (raw, 553 943 records), USGS Pea Ridge
+    (210 688 records) and Geoscience Australia's Yathong (reduced channels, 24 million records);
   - the ten ASEG-GDF2 example sets and two Geoscience Australia AWAGS line sets;
   - one observatory's IAGA-2002 files;
   - two grid-as-XYZ files.
@@ -509,6 +629,15 @@ doi:10.17632/vyjc972kzb.2 (CC BY 4.0; not redistributed): an extract of EMAG2v3,
   field, so its diurnal and main-field corrections could be checked only against
   the contractor's channels, not redone. GXF import (via GDAL) stays experimental:
   one real file (`sfemag.gxf`) is read correctly after a fix for its blank nodes.
+- **3-D inversion** has been checked on one field survey with known geology (Pea Ridge), and not
+  against MAG3D or SimPEG. It assumes flat ground and one sensor height, and neglects
+  self-demagnetisation, which matters over an orebody like that one. Its check for reversed
+  magnetisation does not work at inclinations near 30°.
+- **Profile models** neglect self-demagnetisation and topography. They have not been compared
+  with another program on a field profile.
+- **Geosoft files** come from one producer (the USGS GeoDAWN survey). Databases written by other
+  versions of Oasis montaj may use features not seen there; the reader refuses or reports what it
+  does not understand. Writing these formats is not supported.
 - **Large delimited text files** (CSV/XYZ) are still read whole into memory; only
   ASEG-GDF2 files are read in chunks.
 - **Microlevelling** could not be checked exactly against either contractor. The

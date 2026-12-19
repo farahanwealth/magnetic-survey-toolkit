@@ -271,6 +271,23 @@ def cmd_selftest(a):
         return (f"kriging ({k.report['variogram_model']} variogram), equivalent sources "
                 f"({e.report['sources']} sources), 3D relief drawn")
 
+    def modelling():
+        from magsurvey.viz.sections import section_figure
+        from magsurvey.viz.volumes import volume_figure
+
+        p, g = state["p"], state["grid"]
+        field = {"field_intensity": 48500.0, "field_inclination": 63.7, "field_declination": 4.99, "height": 2.0}
+        west, east, south, north = g.extent
+        y = (south + north) / 2
+        line = p.run("analysis.profile", {"grid": g.id}, {"x1": west, "y1": y, "x2": east, "y2": y, "n_points": 100}).output
+        sec = p.run("modelling.profile_model", {"survey": line.id}, field)
+        inv = p.run("modelling.invert_susceptibility", {"grid": g.id}, {**field, "cell_size": 10.0, "depth": 60.0})
+        if not inv.report["misfit_per_datum"] < 10:
+            raise RuntimeError("the inversion does not explain the grid")
+        section_figure(sec.output).savefig(work / "section.png", dpi=60)
+        volume_figure(inv.output).savefig(work / "volume.png", dpi=60)
+        return f"a body under a profile, a 3-D inversion ({inv.report['cells']:,} cells), both drawn"
+
     def gpu3d():
         from magsurvey.viz.vtk3d import gpu_views_check
 
@@ -279,7 +296,7 @@ def cmd_selftest(a):
             return f"the simple 3D view will be used here: {why}"
         if not views:
             raise RuntimeError(f"OpenGL works, but drawing the 3D views failed: {why}")
-        return "relief, depths and readings drawn on the GPU (in a separate process)"
+        return "relief, depths, readings and model cells drawn on the GPU (in a separate process)"
 
     def geotiff():
         from magsurvey.io.grids import read_raster, write_raster
@@ -359,6 +376,7 @@ def cmd_selftest(a):
         check("processing chain", chain)
     if "grid" in state:
         check("kriging, equivalent sources, 3D", advanced)
+        check("modelling and inversion", modelling)
         check("GPU 3D view", gpu3d)
         check("GeoTIFF export", geotiff)
         check("GeoPackage export", geopackage)
@@ -507,14 +525,14 @@ def cmd_probe_3d(a):
 
 
 def _draw_views_check() -> None:
-    """Draw the relief (with contours), the depth view (with spheres) and survey
-    lines on synthetic data off screen, and pick a point in each: every VTK module
-    the 3D tab needs is loaded, so a missing one shows up here."""
+    """Draw the relief (with contours), the depth view (with spheres), survey lines and
+    the cells of a 3-D model on synthetic data off screen, and pick a point in each: every
+    VTK module the 3D tab needs is loaded, so a missing one shows up here."""
     import numpy as np
     import pandas as pd
     import pyvista as pv
 
-    from magsurvey.core.dataset import ColumnRoles, DatasetMeta, FieldKind, GridDataset, SurveyDataset
+    from magsurvey.core.dataset import ColumnRoles, DatasetMeta, FieldKind, GridDataset, SurveyDataset, VolumeDataset
     from magsurvey.viz import vtk3d
     from magsurvey.viz.maps import MapStyle
 
@@ -526,9 +544,14 @@ def _draw_views_check() -> None:
     sv = SurveyDataset(data=pd.DataFrame(rows, columns=["line", "x", "y", "z", "tmi"]),
                        roles=ColumnRoles(x="x", y="y", field="tmi", elevation="z", line="line"), meta=meta)
     depths = {"check": (np.array([300.0, 200.0]), np.array([200.0, 150.0]), np.array([30.0, 15.0]))}
+    cells = np.zeros((6, 20, 30))
+    cells[1:5, 5:15, 8:22] = 0.05
+    vol = VolumeDataset(cells, 0.0, 0.0, 10.0, 10.0, np.arange(0.0, 130.0, 20.0), DatasetMeta(
+        name="check", field_kind=FieldKind.MODEL, field_unit="SI", xy_unit="metre"))
     views = (("relief", lambda pl: vtk3d.draw_relief(pl, g, MapStyle(), contours=True)),
              ("depths", lambda pl: vtk3d.draw_depths(pl, g, 2.0, depths, MapStyle(), exaggeration=3.0)),
-             ("readings", lambda pl: vtk3d.draw_readings(pl, sv, MapStyle(), exaggeration=10.0)))
+             ("readings", lambda pl: vtk3d.draw_readings(pl, sv, MapStyle(), exaggeration=10.0)),
+             ("model", lambda pl: vtk3d.draw_volume(pl, vol, MapStyle(), cutoff=0.025)))
     for name, draw in views:
         pl = pv.Plotter(off_screen=True, window_size=(400, 300))
         try:

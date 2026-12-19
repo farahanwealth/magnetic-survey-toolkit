@@ -8,6 +8,11 @@ release: check results before you rely on them.
 Documentation, source code and issue tracker:
 https://github.com/farahanwealth/magnetic-survey-toolkit
 
+The Help menu opens the user guide, the theory notes and the accuracy checks
+on that page, where the equations and figures are shown formatted. A copy for
+reading offline is in the docs folder here (Markdown files: plain text that
+opens in Notepad).
+
 
 Starting it
 -----------
@@ -32,7 +37,7 @@ and run:
     magsurvey.exe selftest
 
 It runs a small processing chain on synthetic data, draws the 3D views and opens
-the interface off screen. It should end with "9 of 9 checks passed."
+the interface off screen. It should end with "10 of 10 checks passed."
 
 
 The 3D view

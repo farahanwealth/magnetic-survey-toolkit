@@ -5,6 +5,61 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — Geosoft files
+- **Geosoft (Oasis montaj) databases (`.gdb`) are read** (`io/geosoft_gdb.py`): number, text and array
+  channels (arrays of up to 16 values),
+  both kinds of compression, channels recorded at different rates (lined up by fiducial, never
+  interpolated), line names, types and flights, dummies, the stored coordinate system. Written from
+  the published description of the format by the python-gdb project (Capriotti, 2026); no code of that
+  project is used. Checked on a USGS GeoDAWN database against the CSV file published with it:
+  2 914 257 records, 27 channels, every numeric value equal.
+- **Geosoft binary grids (`.grd`) are read** (`io/geosoft_grd.py`), with the coordinate system from the
+  `.gi` or `.xml` file beside them. Checked on 13 USGS grids: identical to the GeoTIFFs published with
+  them and to Harmonica's reader. Rotated and colour grids are refused.
+
+### Added — modelling and inversion
+- **A Section tab (Ctrl+7) to model a profile with bodies.** Draw blocks, dykes, sills or any polygon
+  below the readings, drag their corners and see the anomaly change at once. Bodies go on without end
+  along strike, or have ends on either side (2¾-D); the line may cross them at an angle; magnetisation
+  is induced, remanent or both (`modelling/polygon.py`, after Talwani & Heirtzler, 1964).
+- **A fit** of susceptibility, position or shape, with a regional line. It states standard deviations
+  where they mean something, and names the parameters the data cannot tell apart
+  (`modelling/profile_model.py`).
+- **3-D susceptibility inversion of a grid** (`modelling/inversion3d.py`, after Li & Oldenburg, 1996):
+  the smoothest susceptibility within limits that explains the data to their stated error. Gives the
+  model, the calculated anomaly and the misfit. The result says what can be trusted in it, and warns
+  about anomalies cut by the grid's edge, a doubtful zero level or data error, cells at the model's base,
+  and anomalies whose lows suggest reversed magnetisation.
+- **3-D models** are a new kind of dataset: a depth slider on the map, vertical sections, cells above a
+  cut-off in the 3D tab, depth slices as grids; export as UBC-GIF mesh and model, CSV or VTK.
+- **A Stop button** in the status bar ends a running operation; nothing is stored then.
+- `magsurvey selftest` also models a profile and inverts a small grid (10 checks with the interface).
+
+### Added — tested on a real orebody
+- **3-D inversion and profile models checked against a mined orebody** (USGS Pea Ridge survey, Missouri;
+  `examples/usgs_pea_ridge/`). Criteria were fixed beforehand. Place and strike were right; with the default
+  data error the depth was too great; the body's size and susceptibility cannot be read from the data.
+- **The inversion warns when the data error was too large**: the misfit then still has a pattern. *Use a
+  smaller data error* repeats it with half the error.
+- *Sample grid at survey points* reports the difference between grid and readings, and separately on the tie
+  lines: for a grid made without them, that is the grid's real error.
+- **Cut out part of a grid** (`gridding.window`), also from the map: zoom to an area and click the crop
+  button.
+- *Grid traverse lines only* also works without a line-type column: the ties are recognised by direction
+  and named in a warning.
+- A profile model whose misfit is more than twice the data error (or a tenth of the anomaly's range) says
+  that it does not explain the readings.
+- Fixed: after zooming, the map shrank at every redraw and its scale bar disappeared. The bar now follows
+  the view, with a new round length, and map decorations no longer take part in the layout.
+
+### Changed — default colour scale
+- **Maps open in the standard aeromagnetic colours** (`magrainbow`: blue lows through green and
+  yellow to red and magenta highs, as on published maps) instead of `viridis`, in the map view, the
+  3D tab and reports. Derivatives and residuals keep the diverging `RdBu_r`. The perceptually uniform
+  scales stay in the list for checking whether an edge is real.
+- **Your choice of colour scale is remembered**: the scale you pick becomes the default for data of
+  that kind (ordinary or centred on zero), in the map view and the 3D tab, also after a restart.
+
 ### Changed — levelling
 - **The default tie-line levelling method is now `network_robust`** (it was `ties_fixed_constant`).
   Holding the ties fixed assumes they are right; on both real surveys validated so far they were not
@@ -36,9 +91,8 @@ versioning: [SemVer](https://semver.org/).
   whose pixels are counted, in a separate process (`magsurvey probe-3d`), so that a bad driver
   cannot take the program down; VTK's own report of OpenGL support proved unreliable.
 - `magsurvey selftest` also runs kriging, equivalent sources, the simple 3D drawing and, where
-  possible, the three GPU 3D views with picking, drawn in a separate process (`probe-3d --views`;
-  9 checks with the interface); `selftest --screen`
-  opens the program on the screen and checks that the 3D tab starts on the graphics card.
+  possible, the GPU 3D views with picking, drawn in a separate process (`probe-3d --views`);
+  `selftest --screen` opens the program on the screen and checks that the 3D tab starts on the graphics card.
 - New optional dependency group `viz3d` (PyVista, pyvistaqt), included in the Windows application.
   The build keeps only the 37 VTK modules the 3D view loads (plus a small margin), not all 156: the
   zip grows from 235 MB to about 290 MB instead of 323 MB. `packaging/vtk_modules.py` lists them again
@@ -46,6 +100,23 @@ versioning: [SemVer](https://semver.org/).
 - PyKrige joins the development extras as a test reference.
 
 ### Added
+- **Survey details form** (Project > Survey details…): survey type, client, contractor, area, dates,
+  instrument, sensor height, line and tie-line spacing, line direction and base station, with
+  numbers checked as you type. It replaces a box that asked for raw JSON. The details appear,
+  labelled, in the HTML and PDF reports.
+- **Scale warnings** on continuation, filters and regional–residual separation: a continuation
+  height above half the grid's shorter side (the field is then mostly the grid's mean and edges),
+  or a cut-off wavelength longer than the grid or shorter than two cells, is reported with the
+  numbers. The fixed default heights of the separation methods (500 m and 100 m) suit surveys a few
+  kilometres across and above; the warning says when they do not.
+- The Help menu always offers the user guide, the theory notes and the validation, also in the
+  Windows application, where it opens them online; the application also carries them in its docs
+  folder for reading offline.
+- **Surfer 6 and Surfer 7 binary grids** (`.grd`) are read, with their blank nodes. GDAL already
+  opened them; now they are tested, with files built from Golden Software's format description.
+- Tests that run every operation in the registry on the example survey's chain (QC, diurnal
+  correction, IGRF, gridding) and check kind, unit, provenance and that separations add back up;
+  a test fails if an operation is added without being run in any test.
 - **A user-testing kit** (`docs/user_testing/`): a facilitator guide with an answer key, a
   participant sheet with six tasks on the example data, an observation log, and the System Usability
   Scale questionnaire. It tests whether a geophysics student can install and use the program
@@ -55,11 +126,20 @@ versioning: [SemVer](https://semver.org/).
   relative to each other are not fixed by any crossover.
 
 ### Fixed
+- In the dataset list, the SYNTHETIC label no longer covers the line below a dataset's name.
 - The interface no longer sets matplotlib's pyplot backend to Qt (its figures draw on their own Qt
   canvases). Doing so failed where matplotlib sees no display, such as a Linux test server, once
   PyVista had imported pyplot first.
+- The map toolbar no longer overlaps the tabs at some window widths: the layout now measures what
+  fits (tab names, the Display label, the colour-scale name) instead of using fixed widths, and
+  shrinks them in that order before moving the tools to a second row.
 - The test workflow turns every failing test, including errors while a test is set up or torn
   down, into an annotation on the commit.
+- A coordinate value repeated in many records (a northing shared by an east–west line) was reported
+  as a possible no-data marker. On coordinate columns only a value set apart from the rest by a gap
+  is reported now.
+- The PDF report printed parameters, QC results and survey details as raw JSON and skipped section 5
+  (figures). Both reports now print them as labelled values, and section 5 says where the maps are.
 
 ## [0.1.1] — 2026-12-12
 

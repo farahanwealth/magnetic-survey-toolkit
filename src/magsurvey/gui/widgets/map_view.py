@@ -12,23 +12,42 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit, QMenu,
-    QToolButton, QVBoxLayout, QWidget, QWidgetAction,
+    QSlider, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
 )
 from scipy.spatial import cKDTree
 
-from magsurvey.core.dataset import FieldKind, GridDataset, SurveyDataset
+from magsurvey.core.dataset import FieldKind, GridDataset, SurveyDataset, VolumeDataset
 from magsurvey.gui import theme as th
 from magsurvey.gui.widgets.common import label, refresh_icons, tool
-from magsurvey.viz.maps import COLORMAPS, STRETCHES, MapStyle, plot_grid, plot_survey, style_colorbar, unit_label
+from magsurvey.viz.maps import (COLORMAPS, DEFAULT_CMAP, DEFAULT_SIGNED_CMAP, STRETCHES, MapStyle, plot_grid,
+                                plot_survey, style_colorbar, unit_label)
+from magsurvey.viz.volumes import length_unit, volume_limits
 
 CMAP_NOTES = {
-    "viridis": "perceptually uniform (default)", "cividis": "perceptually uniform, colour-vision friendly",
+    "magrainbow": "standard aeromagnetic colours (default), as on published maps; "
+                  "the bright yellow and cyan bands can look like edges",
+    "viridis": "perceptually uniform: equal steps in value look equal",
+    "cividis": "perceptually uniform, colour-vision friendly",
     "magma": "perceptually uniform", "gray": "greyscale",
-    "RdBu_r": "diverging, for zero-centred values", "coolwarm": "diverging",
-    "magrainbow": "aeromagnetic rainbow, to compare with published maps; not perceptually uniform: shows false edges",
+    "RdBu_r": "diverging, for zero-centred values (default for derivatives)", "coolwarm": "diverging",
     "turbo": "rainbow; not perceptually uniform: shows false edges",
     "Spectral_r": "diverging rainbow; not perceptually uniform",
 }
+#: Preferences: the user's last colour scale, for ordinary and for zero-centred data.
+CMAP_KEY, SIGNED_CMAP_KEY = "map/cmap", "map/cmap_signed"
+
+
+def zero_centred(ds) -> bool:
+    """Derivatives and residuals (not the tilt angle), and models with negative values: shown in a diverging scale."""
+    if ds.meta.field_kind is FieldKind.MODEL:
+        return bool(np.nanmin(ds.values) < 0)
+    return ds.meta.field_kind in (FieldKind.DERIVED, FieldKind.RESIDUAL) and "tilt" not in ds.meta.quantity
+
+
+def remember_cmap(ds, name: str) -> None:
+    """Make the colour scale the user chose their default for data of this kind."""
+    if ds is not None and name in COLORMAPS:
+        th.settings().setValue(SIGNED_CMAP_KEY if zero_centred(ds) else CMAP_KEY, name)
 STRETCH_LABELS = {"histeq": "histogram equalised", "linear": "linear (1–99 %)", "symmetric": "symmetric about 0"}
 
 
@@ -52,6 +71,7 @@ def map_coords(ds: SurveyDataset):
 class MapView(QWidget):
     cursor_text = Signal(str)
     profile_drawn = Signal(float, float, float, float)
+    window_requested = Signal(float, float, float, float)  # x min, x max, y min, y max of the area on show
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -73,7 +93,7 @@ class MapView(QWidget):
             self.cmap.addItem(cmap_icon(c), c, c)
             self.cmap.setItemData(self.cmap.count() - 1, CMAP_NOTES.get(c, ""), Qt.ToolTipRole)
         self.cmap.setToolTip("Colour scale")
-        self.cmap.setMinimumWidth(150)
+        self.cmap.setMinimumWidth(self.cmap_full_width())
         self.cmap.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.cmap.setMinimumContentsLength(1)
         self.stretch = QComboBox()
@@ -94,6 +114,7 @@ class MapView(QWidget):
         self.graticule.setToolTip("Longitude/latitude lines (needs a declared projected CRS)")
         for w in (self.cmap, self.stretch):
             w.currentIndexChanged.connect(self.redraw)
+        self.cmap.activated.connect(lambda _i: remember_cmap(self._ds, self.cmap.currentData()))  # user's choice only
         for w in (self.shade, self.points, self.flags, self.graticule):
             w.toggled.connect(self.redraw)
         self.sun_az.valueChanged.connect(self.redraw)
@@ -109,6 +130,8 @@ class MapView(QWidget):
         self.zoom_btn.clicked.connect(self._zoom)
         self.profile_btn = tool("profile", "Draw a profile: click two points on a grid", checkable=True)
         self.profile_btn.toggled.connect(self._profile_mode)
+        self.window_btn = tool("crop", "Cut out the area on show: zoom to it first, then click here")
+        self.window_btn.clicked.connect(self._window)
         self.compare_btn = tool("compare", "Compare with the grid this result was computed from (linked zoom)",
                                 checkable=True)
         self.compare_btn.toggled.connect(self.redraw)
@@ -128,12 +151,26 @@ class MapView(QWidget):
         bl.addWidget(self.cmap)
         bl.addWidget(self.display_btn)
         bl.addSpacing(8)
-        for w in (self.profile_btn, self.compare_btn, self.save_btn):
+        for w in (self.profile_btn, self.window_btn, self.compare_btn, self.save_btn):
             bl.addWidget(w)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.canvas, 1)
+        self.depth_bar = QWidget()  # only for 3-D models: choose the layer
+        db = QHBoxLayout(self.depth_bar)
+        db.setContentsMargins(10, 2, 10, 4)
+        db.addWidget(label("Depth slice", "muted"))
+        self.depth = QSlider(Qt.Horizontal)
+        self.depth.setPageStep(1)
+        self.depth.setToolTip("The layer of the 3-D model shown on the map (arrow keys step through the layers)")
+        self.depth.valueChanged.connect(self._layer_changed)
+        self.depth_label = label("", "mono")
+        db.addWidget(self.depth, 1)
+        db.addWidget(self.depth_label)
+        lay.addWidget(self.depth_bar)
+        self.depth_bar.hide()
+        self._volume = None
         self.canvas.mpl_connect("motion_notify_event", self._on_move)
         self.canvas.mpl_connect("button_press_event", self._on_click)
         th.manager().changed.connect(lambda _t: (refresh_icons(self.bar), self.redraw()))
@@ -183,6 +220,15 @@ class MapView(QWidget):
         self.toolbar.zoom()
         self._sync_nav()
 
+    def _window(self) -> None:
+        """Ask for the part of the grid that is on show, no larger than the grid itself."""
+        ds, ax = self._ds, self._axes_main
+        if not isinstance(ds, GridDataset) or ax is None:
+            return
+        x0, x1, y0, y1 = ds.extent
+        (ax0, ax1), (ay0, ay1) = sorted(ax.get_xlim()), sorted(ax.get_ylim())
+        self.window_requested.emit(max(ax0, x0), min(ax1, x1), max(ay0, y0), min(ay1, y1))
+
     def _profile_mode(self, on: bool) -> None:
         if on:
             mode = str(getattr(self.toolbar, "mode", ""))
@@ -207,7 +253,28 @@ class MapView(QWidget):
         self._axes_main = None
         self.canvas.draw_idle()
 
+    def _layer_changed(self, k: int) -> None:
+        if self._volume is not None:
+            self._ds = self._volume.layer(k)
+            self._label_depth(k)
+            self.redraw()
+
+    def _label_depth(self, k: int) -> None:
+        vol = self._volume
+        self.depth_label.setText(f"{vol.depth_edges[k]:.4g}–{vol.depth_edges[k + 1]:.4g} {length_unit(vol)}  "
+                                 f"(layer {k + 1} of {vol.nz})")
+
     def show_dataset(self, ds, overlay: SurveyDataset | None = None, parent_grid: GridDataset | None = None) -> None:
+        self._volume = ds if isinstance(ds, VolumeDataset) else None
+        self.depth_bar.setVisible(self._volume is not None)
+        if self._volume is not None:
+            k = ds.strongest()[0]
+            self.depth.blockSignals(True)
+            self.depth.setRange(0, ds.nz - 1)
+            self.depth.setValue(k)
+            self.depth.blockSignals(False)
+            self._label_depth(k)
+            ds = ds.layer(k)
         self._ds = ds
         self._overlay = overlay
         self._parent_grid = parent_grid if isinstance(ds, GridDataset) else None
@@ -219,14 +286,17 @@ class MapView(QWidget):
         self.compare_btn.setEnabled(self._parent_grid is not None)
         self.compare_btn.blockSignals(False)
         self.profile_btn.setEnabled(isinstance(ds, GridDataset))
+        self.window_btn.setEnabled(isinstance(ds, GridDataset) and self._volume is None)
+        for w in (self.cmap, self.stretch):
+            w.blockSignals(True)
+        self.cmap.setCurrentIndex(self.cmap.findData(self.default_cmap(ds)))
         if isinstance(ds, GridDataset):
-            for w in (self.cmap, self.stretch):
-                w.blockSignals(True)
-            self.cmap.setCurrentIndex(self.cmap.findData(self.default_cmap(ds)))
-            self.stretch.setCurrentIndex(self.stretch.findData("histeq"))
-            for w in (self.cmap, self.stretch):
-                w.blockSignals(False)
-        elif isinstance(ds, SurveyDataset) and map_coords(ds) is not None:
+            # a model's values are compared by their size; equalisation would make faint blur look like a body
+            self.stretch.setCurrentIndex(self.stretch.findData(
+                "linear" if ds.meta.field_kind is FieldKind.MODEL else "histeq"))
+        for w in (self.cmap, self.stretch):
+            w.blockSignals(False)
+        if isinstance(ds, SurveyDataset) and map_coords(ds) is not None:
             x, y = map_coords(ds)
             ok = np.isfinite(x) & np.isfinite(y)
             pts = np.column_stack([x[ok], y[ok]])
@@ -242,10 +312,20 @@ class MapView(QWidget):
         self.graticule.setEnabled(bool(getattr(ds.meta, "crs", None)) and ds.meta.xy_unit != "degree")
         self.redraw()
 
+    def cmap_full_width(self) -> int:
+        """Width of the colour-scale box with room for the colour preview, the
+        longest name and the arrow."""
+        return 56 + max(self.cmap.fontMetrics().horizontalAdvance(c) for c in COLORMAPS) + 52
+
     @staticmethod
     def default_cmap(ds) -> str:
-        sym = ds.meta.field_kind in (FieldKind.DERIVED, FieldKind.RESIDUAL) and "tilt" not in ds.meta.quantity
-        return "RdBu_r" if sym else "viridis"
+        """The user's last choice for data of this kind; otherwise the standard
+        aeromagnetic colours, or a diverging scale for zero-centred data."""
+        signed = zero_centred(ds)
+        saved = str(th.settings().value(SIGNED_CMAP_KEY if signed else CMAP_KEY, ""))
+        if saved in COLORMAPS:
+            return saved
+        return DEFAULT_SIGNED_CMAP if signed else DEFAULT_CMAP
 
     def style(self, screen: bool = False) -> MapStyle:
         """Current display settings. ``screen``: as drawn in the interface (no title, since
@@ -255,10 +335,11 @@ class MapView(QWidget):
         except ValueError:
             ci = None
         t = th.current()
-        return MapStyle(cmap=self.cmap.currentData() or "viridis", stretch=self.stretch.currentData() or "histeq",
+        return MapStyle(cmap=self.cmap.currentData() or DEFAULT_CMAP, stretch=self.stretch.currentData() or "histeq",
                         shade=self.shade.isChecked(), sun_azimuth=self.sun_az.value(), contour_interval=ci,
                         contour_color=t.text if (screen and t.dark) else "k", title="" if screen else None,
-                        graticule=self.graticule.isChecked() and self.graticule.isEnabled())
+                        graticule=self.graticule.isChecked() and self.graticule.isEnabled(),
+                        limits=volume_limits(self._volume) if self._volume is not None else None)
 
     def redraw(self, *_):
         ds = self._ds
@@ -274,7 +355,7 @@ class MapView(QWidget):
                     a = self.fig.add_subplot(121)
                     b = self.fig.add_subplot(122, sharex=a, sharey=a)
                     st_parent = MapStyle(**{**self.style(screen=True).__dict__, "cmap": self.default_cmap(self._parent_grid),
-                                            "contour_interval": None, "scale_bar": False, "title": "Input: " +
+                                            "contour_interval": None, "scale_bar": False, "limits": None, "title": "Input: " +
                                             self._parent_grid.name.split(" | ")[-1]})
                     self._colorbar(plot_grid(a, self._parent_grid, st_parent), a, self._parent_grid, horizontal=True)
                     st = MapStyle(**{**self.style(screen=True).__dict__, "title": "Result: " + ds.name.split(" | ")[-1]})
@@ -290,7 +371,7 @@ class MapView(QWidget):
             elif isinstance(ds, SurveyDataset) and map_coords(ds) is not None:
                 ax = self.fig.add_subplot(111)
                 flag = "qc_any" if (self.flags.isChecked() and "qc_any" in ds.data.columns) else None
-                m = plot_survey(ax, ds, cmap=self.cmap.currentData() or "viridis", flag_column=flag, title="",
+                m = plot_survey(ax, ds, cmap=self.cmap.currentData() or DEFAULT_CMAP, flag_column=flag, title="",
                                 graticule=self.graticule.isChecked() and self.graticule.isEnabled())
                 if m is not None:
                     self._colorbar(m, ax, ds)

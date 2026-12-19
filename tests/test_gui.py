@@ -205,6 +205,59 @@ def test_compare_view_shows_input_and_result(app, airborne_project):
     assert maps[0].get_shared_x_axes().joined(maps[0], maps[1])  # linked zoom
 
 
+def test_zooming_keeps_the_map_in_place_and_updates_its_scale_bar(app, airborne_project):
+    """The scale bar kept the length of the whole map. Zoomed in, it reached out of the view, and the layout made
+    the map smaller at every redraw to make room for it."""
+    from magsurvey.gui.widgets.map_view import MapView
+
+    _, _, g = airborne_project
+    v = MapView()
+    v.resize(900, 700)
+    v.graticule.setChecked(True)
+    v.show_dataset(g)
+    ax = v._axes_main
+    bars = [t for t in ax.texts if t.get_text().endswith((" m", " km"))] + \
+           [a for a in ax.get_children() if hasattr(a, "get_text") and a.get_text().endswith((" m", " km"))]
+    v.canvas.draw()
+    before = bars[0].get_text()
+    ax.set_xlim(g.x[10], g.x[16])
+    ax.set_ylim(g.y[5], g.y[11])
+    seen = []
+    for _ in range(5):
+        v.canvas.draw()
+        seen.append(ax.get_position().width)
+    assert max(seen[1:]) - min(seen[1:]) < 1e-3 and seen[-1] > 0.5
+    (x, y), (x0, x1), (y0, y1) = bars[0].get_position(), ax.get_xlim(), ax.get_ylim()
+    assert bars[0].get_text() != before and x0 < x < x1 and y0 < y < y1
+
+
+def test_cutting_out_the_area_on_the_map(app, airborne_project):
+    import numpy as np
+    from PySide6.QtCore import Qt
+
+    import magsurvey.gui.main_window as mw
+
+    p, _, g = airborne_project
+    w = mw.MainWindow()
+    w.set_project(Project.open(p.root))
+    w.show()
+    items = w.tree.findItems("*", Qt.MatchWildcard | Qt.MatchRecursive)
+    w.tree.setCurrentItem(next(i for i in items if i.data(0, Qt.UserRole) == g.id))
+    pump(app, 0.5)
+    w.map.window_btn.click()  # the whole grid is on show: there is nothing to cut, so nothing opens
+    assert w.toolbox.spec is None
+    w.map._axes_main.set_xlim(g.x[4] - 0.3 * g.dx, g.x[24] + 0.3 * g.dx)
+    w.map._axes_main.set_ylim(g.y[2] - 0.3 * g.dy, g.y[12] + 0.3 * g.dy)
+    w.map.window_btn.click()
+    assert w.toolbox.spec.name == "gridding.window"
+    before = set(w.project.dataset_entries())
+    w.toolbox.run_btn.click()
+    wait_idle(app, w)
+    new, = set(w.project.dataset_entries()) - before
+    np.testing.assert_array_equal(w.project.get(new).values, g.values[2:13, 4:25])
+    w.close()
+
+
 def test_param_form_generated_for_every_operation(app):
     from magsurvey.core.operations import list_operations
     from magsurvey.gui.widgets.param_form import ParamForm
@@ -261,6 +314,96 @@ def test_theme_switch_restyles_the_interface(app):
     th.manager().set("light")
     assert th.LIGHT.accent in app.styleSheet() and not th.current().dark
     w.close()
+
+
+def test_grid_import_dialog_declares_the_values_and_imports(app, airborne_project, tmp_path, monkeypatch):
+    pytest.importorskip("rasterio")
+    import numpy as np
+    from PySide6.QtWidgets import QDialog
+
+    import magsurvey.gui.main_window as mw
+    from magsurvey.gui.dialogs.grid_import import GridImportDialog
+    from magsurvey.io.grids import write_raster
+
+    p, _, g = airborne_project
+    asc = tmp_path / "published.asc"
+    write_raster(g, asc)
+    d = GridImportDialog(None, "")
+    assert not d.ok.isEnabled()  # no file yet
+    d.path.setText(str(asc))
+    assert not d.ok.isEnabled()  # the values are not declared yet
+    d.kind.setCurrentIndex(d.kind.findData("anomaly"))
+    assert d.ok.isEnabled() and d.values() == (str(asc), "anomaly", "nT")
+    d.close()
+
+    def accept(dlg):
+        dlg.kind.setCurrentIndex(dlg.kind.findData("anomaly"))
+        return QDialog.Accepted
+
+    monkeypatch.setattr(GridImportDialog, "exec", accept)
+    w = mw.MainWindow()
+    w.set_project(Project.open(p.root))
+    w.show()
+    w.import_grid(str(asc))
+    wait_idle(app, w)
+    new = [e for e in w.project.dataset_entries().values() if "published" in e["name"]]
+    assert len(new) == 1
+    back = w.project.get(next(i for i, e in w.project.dataset_entries().items() if e is new[0]))
+    assert back.meta.field_kind.value == "anomaly" and back.values.shape == g.values.shape
+    assert np.allclose(back.values, g.values, equal_nan=True, atol=1e-3)
+    assert any(f.endswith("published.asc") for f in w.project.verify_raw_files())  # the original is kept, hashed
+    w.close()
+
+
+def test_survey_details_form(app):
+    from magsurvey.gui.dialogs.survey_details import SurveyDetailsDialog
+
+    d = SurveyDetailsDialog(None, {"client": "Geology dept.", "line_spacing_m": 100.0, "from_old_version": 1})
+    assert d.fields["client"].text() == "Geology dept." and d.fields["line_spacing_m"].text() == "100"
+    d.fields["sensor_height_m"].setText("3,5")  # a decimal comma is accepted
+    d.fields["survey_type"].setCurrentText("drone (UAV)")
+    assert d.ok.isEnabled()
+    d.fields["line_direction_deg"].setText("north")
+    assert not d.ok.isEnabled() and "Line direction" in d.note.text.text()
+    d.fields["line_direction_deg"].setText("")
+    assert d.values() == {"from_old_version": 1, "survey_type": "drone (UAV)", "client": "Geology dept.",
+                          "sensor_height_m": 3.5, "line_spacing_m": 100.0}
+    d.close()
+
+
+def test_maps_open_in_the_standard_colours_and_keep_the_users_choice(app):
+    import numpy as np
+
+    from magsurvey.core.dataset import DatasetMeta, FieldKind, GridDataset
+    from magsurvey.gui import theme as th
+    from magsurvey.gui.widgets.map_view import CMAP_KEY, SIGNED_CMAP_KEY, MapView
+
+    def grid(kind, quantity=""):
+        v = np.random.default_rng(0).normal(size=(20, 30))
+        meta = DatasetMeta(name=kind.value, field_kind=kind, quantity=quantity, xy_unit="metre")
+        return GridDataset(v, 0.0, 0.0, 10.0, 10.0, meta)
+
+    anomaly, derivative = grid(FieldKind.ANOMALY), grid(FieldKind.DERIVED, "first vertical derivative")
+    m = MapView()
+    try:
+        m.show_dataset(anomaly)
+        assert m.cmap.currentData() == "magrainbow" and m.cmap.currentIndex() == 0
+        m.show_dataset(derivative)
+        assert m.cmap.currentData() == "RdBu_r"
+        m.show_dataset(grid(FieldKind.DERIVED, "tilt angle"))  # an angle, not centred on zero
+        assert m.cmap.currentData() == "magrainbow"
+        # the user picks viridis for an anomaly: kept for the next anomaly grid, not for derivatives
+        m.show_dataset(anomaly)
+        m.cmap.setCurrentIndex(m.cmap.findData("viridis"))
+        m.cmap.activated.emit(m.cmap.currentIndex())
+        m.show_dataset(derivative)
+        assert m.cmap.currentData() == "RdBu_r"
+        m.show_dataset(grid(FieldKind.ANOMALY))
+        assert m.cmap.currentData() == "viridis"
+    finally:
+        th.settings().remove(CMAP_KEY)
+        th.settings().remove(SIGNED_CMAP_KEY)
+        m.close()
 
 
 def test_app_starts_where_matplotlib_sees_no_display(app, monkeypatch):

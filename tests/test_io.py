@@ -216,6 +216,54 @@ def test_raster_roundtrip_preserves_registration(tmp_path, ext):
         assert g2.meta.field_kind == FieldKind.ANOMALY and g2.meta.crs == "EPSG:32633"
 
 
+SURFER_BLANK = 1.70141e38
+
+
+def _surfer6(path, z, x0, y0, dx, dy):
+    """Surfer 6 binary grid, written from Golden Software's format description:
+    'DSBB', nx, ny (int16), x/y/z limits (float64), then float32 rows from the south."""
+    import struct
+
+    ny, nx = z.shape
+    head = b"DSBB" + struct.pack("<hh6d", nx, ny, x0, x0 + dx * (nx - 1), y0, y0 + dy * (ny - 1),
+                                 np.nanmin(z), np.nanmax(z))
+    path.write_bytes(head + np.where(np.isfinite(z), z, SURFER_BLANK).astype("<f4").tobytes())
+
+
+def _surfer7(path, z, x0, y0, dx, dy):
+    """Surfer 7 binary grid: tagged sections 'DSRB' (version), 'GRID' (rows, columns, lower-left node,
+    spacing, z limits, rotation, blank value) and 'DATA' (float64 rows from the south)."""
+    import struct
+
+    ny, nx = z.shape
+    data = np.where(np.isfinite(z), z, SURFER_BLANK).astype("<f8")
+    b = struct.pack("<4sii", b"DSRB", 4, 2)
+    b += struct.pack("<4sii", b"GRID", 72, ny) + struct.pack("<i8d", nx, x0, y0, dx, dy,
+                                                              np.nanmin(z), np.nanmax(z), 0.0, SURFER_BLANK)
+    b += struct.pack("<4si", b"DATA", data.nbytes) + data.tobytes()
+    path.write_bytes(b)
+
+
+@needs_rasterio
+@pytest.mark.parametrize("writer", [_surfer6, _surfer7], ids=["surfer6", "surfer7"])
+def test_surfer_binary_grids_are_read(tmp_path, writer):
+    z = np.arange(20, dtype=float).reshape(4, 5) * 1.5 + 100.0  # row 0 = south
+    z[1, 2] = np.nan
+    writer(tmp_path / "g.grd", z, 1000.0, 2000.0, 25.0, 50.0)
+    g, notes = read_raster(tmp_path / "g.grd", field_kind="anomaly")
+    assert (g.x0, g.y0, g.dx, g.dy) == (1000.0, 2000.0, 25.0, 50.0)
+    np.testing.assert_allclose(g.values, z, rtol=1e-6)  # also: the blank node is NaN, in the same place
+    assert g.sample([1000.0 + 4 * 25.0], [2000.0 + 3 * 50.0])[0] == pytest.approx(z[3, 4])  # north-east corner
+
+
+@needs_rasterio
+def test_an_unknown_grd_is_refused_with_advice(tmp_path):
+    p = tmp_path / "other.grd"
+    p.write_bytes(b"\x00" * 800)
+    with pytest.raises(ImportFormatError, match="neither a Surfer grid"):
+        read_raster(p, field_kind="anomaly")
+
+
 def test_gxf_blank_nodes_and_undeclared_markers():
     from magsurvey.io.grids import GDAL_GXF_DUMMY, _mask_nodata
 

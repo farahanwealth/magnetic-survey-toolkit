@@ -242,7 +242,7 @@ class SniffResult:
     header_notes: list[str] = field(default_factory=list)
     #: The suggested roles and other role advice (a subset of ``notes``).
     role_notes: list[str] = field(default_factory=list)
-    #: "delimited" or "aseg_gdf2" (a .dat described by a .dfn).
+    #: "delimited", "aseg_gdf2" (a .dat described by a .dfn) or "geosoft_gdb".
     format: str = "delimited"
     #: EPSG code suggested by an ASEG-GDF2 PROJ record (exact name match only) or, without one,
     #: by the coordinate attributes of the .dfn fields. Never applied silently.
@@ -431,9 +431,56 @@ def sniff_gdf(path: str | Path, max_lines: int = 400) -> SniffResult:
     )
 
 
+def sniff_gdb(path: str | Path) -> SniffResult:
+    """Sniff a Geosoft database: columns are its channels, the preview its first line."""
+    from magsurvey.io import aseg_gdf, geosoft_gdb
+    from magsurvey.io.tabular import gdb_crs_hint
+
+    with geosoft_gdb.GeosoftDatabase(path) as db:
+        systems = db.coordinate_systems()
+        anchor = [c for s in systems for c in (s.x, s.y)]
+        t = db.table(max_rows=1, max_array=aseg_gdf.MAX_ARRAY_COLUMNS, anchor=anchor)
+        left_out = [c.name for c in db.channels if c.width > aseg_gdf.MAX_ARRAY_COLUMNS]
+    frame = t.frame.drop(columns="_source_line")
+    columns = list(frame.columns)
+    head = frame.dropna(how="all", subset=[c for c in columns if c not in (t.line_column, t.type_column)]).head(50)
+    preview = head.astype(object).where(head.notna(), "")
+    roles, reasons, alternatives = explain_roles(columns, preview)
+    # The database itself says which channels are coordinates, and in which system.
+    for s in systems:
+        if s.x in columns and s.y in columns:
+            pair = ("x", "y") if " / " in s.name else ("lon", "lat")
+            for role, col in zip(pair, (s.x, s.y)):
+                for other in [r for r, c in roles.items() if c == col and r != role]:
+                    del roles[other]
+                roles[role] = col
+                reasons[role] = f"the database stores '{s.name}' for {s.x}/{s.y}"
+    roles["line"], roles["line_type"] = t.line_column, t.type_column
+    notes = [f"Geosoft database: {len(t.column_info)} channel column(s), {t.total_rows:,} records. The preview shows its "
+             "first line.", *t.notes, *t.warnings]
+    if left_out:
+        notes.append("Array channels (several values per record) that are too wide to import: " + ", ".join(left_out) + ".")
+    notes.append("Suggested roles (please check): " + "; ".join(
+        f"{r} = '{c}' ({reasons.get(r, 'from the line table')})" for r, c in roles.items()) + ".")
+    if alternatives:
+        notes.append("Other columns that may hold magnetic values: " + ", ".join(f"'{a}'" for a in alternatives)
+                     + ". Choose which one is the field.")
+    hint = gdb_crs_hint(systems, roles.get("x"), roles.get("y"))
+    notes.append(hint["message"])
+    return SniffResult(
+        path=str(path), encoding="binary", delimiter="geosoft", header_line=None, columns=columns, first_data_line=1,
+        has_line_tags=False, suggested_roles=roles, preview=preview, notes=notes, format="geosoft_gdb",
+        crs_hint=hint["epsg"], crs_note=hint["message"], crs_hint_source="database" if hint["epsg"] else None,
+        column_info=t.column_info,
+    )
+
+
 def sniff_file(path: str | Path, max_lines: int = 400, delimiter: str | None = None) -> SniffResult:
     """Sniff a survey file. A ``.dat``/``.dfn`` pair is read as ASEG-GDF2 unless a delimiter is forced."""
-    from magsurvey.io import aseg_gdf
+    from magsurvey.io import aseg_gdf, geosoft_gdb
+
+    if geosoft_gdb.is_geosoft_gdb(path):
+        return sniff_gdb(path)
 
     if delimiter is None and aseg_gdf.is_aseg_gdf(path):
         return sniff_gdf(path, max_lines)

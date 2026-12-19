@@ -64,13 +64,16 @@ def field_direction(project, dataset_id: str) -> dict[str, Any] | None:
                 and "inclination_deg" in st.report:
             return {"inclination": float(st.report["inclination_deg"]),
                     "declination": float(st.report["declination_deg"]),
+                    "intensity": st.report.get("intensity_nT"),
                     "source": f"IGRF-14 at the survey centre (history step {n + 1})"}
     for n in range(len(history) - 1, -1, -1):
         st = history[n]
         if st.operation == "corrections.igrf_removal" and set(st.outputs) & ids \
                 and "mean_inclination_deg" in st.report:
+            f = st.report.get("igrf_F_range_nT")
             return {"inclination": float(st.report["mean_inclination_deg"]),
                     "declination": float(st.report["mean_declination_deg"]),
+                    "intensity": 0.5 * (float(f[0]) + float(f[1])) if f and None not in f else None,
                     "source": f"mean IGRF-14 over the survey (history step {n + 1})"}
     return None
 
@@ -135,6 +138,17 @@ def _survey_suggestions(project, ds: SurveyDataset) -> list[Suggestion]:
     ids = _lineage_ids(project, ds.id)
     has_xy = ds.has("x") and ds.has("y")
     lonlat_only = not has_xy and ds.has("lon") and ds.has("lat")
+    made_by = m.provenance.operation if m.provenance else ""
+    if made_by == "modelling.profile_model":
+        return [Suggestion("Change the model", "Open it in the Section tab. Try another depth or dip and fit again: what "
+                           "else fits as well shows how little the data decide.", op="modelling.profile_model",
+                           priority="recommended", inputs=inp),
+                Suggestion("Report and export", "Save the section as a figure, or write the processing report.",
+                           action="report_html", priority="optional")]
+    if made_by == "analysis.profile" and kind in (FieldKind.ANOMALY, FieldKind.RESIDUAL) and m.xy_unit != "degree":
+        return [Suggestion("Model this profile", "Draw bodies in a section under the profile and compare their anomaly "
+                           "with it. Works best where the profile crosses a long structure at right angles.",
+                           op="modelling.profile_model", priority="recommended", inputs=inp)]
 
     if kind is FieldKind.UNKNOWN:
         s.append(Suggestion("Declare what the values are", "The field kind is 'unknown', so corrections and "
@@ -222,6 +236,9 @@ def _survey_suggestions(project, ds: SurveyDataset) -> list[Suggestion]:
                                 "Interpolate the readings onto a regular grid for maps and transforms; "
                                 "minimum curvature is the usual choice.", op="gridding.grid",
                                 priority="optional" if pending else "recommended", inputs=inp))
+        if kind in (FieldKind.ANOMALY, FieldKind.RESIDUAL) and ds.has("line") and m.field_unit == "nT":
+            s.append(Suggestion("Model a line", "Draw bodies in a section under one line and compare their anomaly with "
+                                "the readings.", op="modelling.profile_model", priority="optional", inputs=inp))
     return s
 
 
@@ -275,6 +292,14 @@ def _grid_suggestions(project, g: GridDataset) -> list[Suggestion]:
         s.append(Suggestion("First vertical derivative", "Sharpens anomalies and separates neighbouring "
                             "sources (amplifies noise).", op="transforms.vertical_derivative",
                             priority="optional", inputs=inp, params={"order": 1}))
+        if kind is not FieldKind.REGIONAL and fd is not None:
+            s.append(Suggestion("Invert for susceptibility", "A 3-D model of where magnetic rock could lie. Remove the "
+                                "regional first, and give the sensor height.", op="modelling.invert_susceptibility",
+                                priority="optional", inputs=inp, params={
+                                    "field_inclination": round(fd["inclination"], 2),
+                                    "field_declination": round(fd["declination"], 2),
+                                    **({"field_intensity": round(fd["intensity"])} if fd.get("intensity") else {})},
+                                note=f"Main field from {fd['source']}."))
         return s
     if kind in (FieldKind.ANOMALY, FieldKind.RESIDUAL, FieldKind.REGIONAL) and reduced:
         s.append(Suggestion("Tilt derivative", "On reduced data the tilt zero contour approximates vertical "
@@ -287,10 +312,47 @@ def _grid_suggestions(project, g: GridDataset) -> list[Suggestion]:
         s.append(Suggestion("First vertical derivative", "Sharpens anomalies.", op="transforms.vertical_derivative",
                             priority="optional", inputs=inp, params={"order": 1}))
         return s
+    if kind is FieldKind.MODEL:
+        return [Suggestion("Report and export", "Export this layer, or write the processing report.",
+                           action="report_html", priority="optional")]
     # derived quantities (derivatives, tilt, analytic signal...)
     s.append(Suggestion("Compare with the input grid", "Use Map ▸ Compare to see the input and this result side "
                         "by side with linked zoom.", action="compare", priority="optional"))
     s.append(Suggestion("Report and export", "Export the map or grid, or write the processing report.",
+                        action="report_html", priority="optional"))
+    return s
+
+
+def _volume_suggestions(project, vol) -> list[Suggestion]:
+    inputs = vol.meta.provenance.parents if vol.meta.provenance else ()
+    made = [i for i, e in project.dataset_entries().items() if e.get("step_id") == vol.meta.provenance.step_id] \
+        if vol.meta.provenance else []
+    s = [Suggestion("Look at the misfit first", "Select 'model misfit' in the list: it should look like noise. A "
+                    "leftover anomaly means that the model does not explain the data there.", priority="first")] if made else []
+    s.append(Suggestion("Map one layer", "Extract the layer at a depth as a grid, to compare it with other maps or to "
+                        "export it.", op="modelling.depth_slice", priority="optional", inputs={"volume": vol.id},
+                        params={"depth": round(float(vol.layer_depths[vol.strongest()[0]]), 1)}))
+    prov = vol.meta.provenance
+    if inputs and prov.parameters.get("min_susceptibility") == 0 and any("remanence" in w for w in prov.warnings):
+        s.insert(len(s) - 1, Suggestion(
+            "Allow reversed magnetisation", "The anomaly's lows do not have the size that rock magnetised along today's field "
+            "gives. Let susceptibility go below 0 and compare: where it comes out negative, the rock may be magnetised "
+            "against the field.", op="modelling.invert_susceptibility", priority="first", inputs={"grid": inputs[0]},
+            params={**{k: v for k, v in prov.parameters.items() if v is not None}, "min_susceptibility": -1.0}))
+    used = {k: v for k, v in prov.parameters.items() if v is not None} if prov else {}
+    error = vol.meta.extra.get("data_error_nT")
+    if inputs and error and any("misfit still has a pattern" in w for w in prov.warnings):
+        s.insert(len(s) - 1, Suggestion(
+            "Use a smaller data error", f"The misfit still holds part of the anomaly: {error:.3g} nT is probably more than "
+            "the grid's real error, which makes the model too blurred and too deep. Halve it, and repeat until the "
+            "misfit looks like noise.", op="modelling.invert_susceptibility", priority="first", inputs={"grid": inputs[0]},
+            params={**used, "noise": float(f"{error / 2:.3g}")}))
+    if inputs:
+        s.append(Suggestion("Invert again with another data error", "Run it with half and with twice the data error: only "
+                            "what appears in every version is worth interpreting.", op="modelling.invert_susceptibility",
+                            priority="recommended", inputs={"grid": inputs[0]},
+                            params={k: v for k, v in vol.meta.provenance.parameters.items() if v is not None}))
+    s.append(Suggestion("Report and export", "Export the model (UBC-GIF, CSV or VTK), or write the processing report.",
                         action="report_html", priority="optional"))
     return s
 
@@ -304,12 +366,15 @@ def suggest_next_steps(project, dataset_id: str | None = None) -> list[Suggestio
             return [Suggestion("Import a survey table", "Start by importing your readings (CSV, TXT or XYZ); "
                                "column roles are suggested from names, units and values.", action="import_table",
                                priority="first"),
-                    Suggestion("Import a grid", "Or import an existing grid (GeoTIFF, ESRI ASCII, Surfer).",
+                    Suggestion("Import a grid", "Or import an existing grid (GeoTIFF, ESRI ASCII, Surfer, Geosoft).",
                                action="import_grid", priority="optional")]
         return [Suggestion("Select a dataset", "Choose a dataset in the list to see what to do next.",
                            priority="optional")]
     ds = project.get(dataset_id)
-    rules = _grid_suggestions if isinstance(ds, GridDataset) else _survey_suggestions
+    if ds.kind == "volume":
+        rules = _volume_suggestions
+    else:
+        rules = _grid_suggestions if isinstance(ds, GridDataset) else _survey_suggestions
     out = rules(project, ds)
     return sorted(out, key=lambda x: PRIORITY_ORDER.get(x.priority, 3))
 

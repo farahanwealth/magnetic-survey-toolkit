@@ -35,6 +35,9 @@ physical model of the solar-quiet variation.
   helicopter survey end to end and compare every stage with the published
   channels and grid. The data are public domain but not included: the folder's
   README says where to download them.
+- `usgs_pea_ridge/` — scripts that invert a USGS helicopter survey over a mined
+  orebody and compare the 3-D model, and bodies under a profile, with the mine maps.
+  Criteria fixed beforehand; failures reported. The data are public domain but not included.
 - `ga_yathong/` — scripts that import a Geoscience Australia survey of 24 million
   records (7.7 GB, ASEG-GDF2), level, grid and microlevel it, and compare each stage
   with the contractor's channels, including which main-field model it used. The

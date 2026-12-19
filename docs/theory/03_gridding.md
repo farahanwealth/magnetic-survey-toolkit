@@ -214,8 +214,9 @@ up along the tie. Where the tie has a level error of its own that levelling did 
 remove, they show as a streak.
 
 The option **Grid traverse lines only** (`exclude_tie_lines`) leaves the tie records
-out. It needs the line-type column mapped, and it reports how many records it left
-out.
+out, and it reports how many. It reads the line-type column. A file without that
+column needs the line names: the lines that run across the others are then taken as
+ties, and a warning names them so that you can check them on the map.
 
 Real data. The USGS grid of the Santa Fe East survey (Bankey et al., 2006) was made
 without the ties: its microlevelled channel has no values on the tie records. The
@@ -234,6 +235,21 @@ The difference figure is in [`docs/VALIDATION.md`](../VALIDATION.md).
 Rule of thumb: **¼ to ⅕ of the line spacing** (e.g. Reeves, 2005).
 `suggest_cell_size` uses ¼ of the estimated line spacing, or the median station
 spacing for non-line data, and states which rule it used.
+
+## Cutting out a window
+
+**Cut out part of a grid** (`gridding.window`) keeps the nodes inside a rectangle and
+copies their values without interpolating. Use it before a 3-D inversion of one
+target in a large survey: the inversion then spends its cells on the ground you are
+asking about.
+
+- Make the window several times wider than the depth you expect. The field should
+  return to its background level inside it, on every side.
+- Apply reduction to the pole, derivatives and continuation **before** cutting. They
+  are least reliable near an edge, and a cut makes new edges.
+- A cut does not remove the regional field. Inside a small window it looks like a
+  constant or a slope, and the inversion has to be told to allow for it (see
+  [3-D inversion](05_modelling_and_interpretation.md)).
 
 ## Common mistakes
 

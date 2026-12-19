@@ -286,6 +286,53 @@ Australia AWAGS sets, 1.35 million records), with chunk sizes small enough to cu
 records across chunk boundaries. Columns you do not need can be left out at import
 (*Columns to import*); they are then not even converted.
 
+## Geosoft (Oasis montaj) databases and grids
+
+Code: `io/geosoft_gdb.py`, `io/geosoft_grd.py`.
+
+**The problem.** Contractors and geological surveys deliver much of their data as Geosoft
+databases (`.gdb`) and grids (`.grd`). Both are binary files: without a reader you need
+Oasis montaj to open them.
+
+**How a database is organised.** A table of *channels* (columns) by *lines*. The values of
+one channel on one line form a block, usually compressed. A directory says where the
+current copy of each block is, because an edited channel leaves its old copy in the file.
+Each block has a **fiducial** start and step: the running number by which channels that were
+recorded at different rates are lined up.
+
+**What the importer does.**
+
+- It reads every block through the directory, so an outdated copy is never returned.
+- It lines up channels by fiducial. A channel recorded less often (the altimeter, say) gets
+  values only at the records it was measured at; the rest stays empty. *Nothing is
+  interpolated*, and a note says which channels this concerns.
+- It adds the line name, its type (line or tie), flight and fiducial as columns. If a channel
+  already has such a name, the added one is called `gdb_line` and so on.
+- Geosoft's dummy (−1×10³²) becomes a missing value.
+- It suggests the CRS stored with the x and y channels. Check it against the survey report.
+- Channels with more than 16 values per record (spectra) are left out, and named.
+
+A numeric time channel is not interpreted for you: in the survey we tested it held decimal
+hours. Choose the time format in the dialog.
+
+**Where the layout comes from.** Geosoft publishes the grid format but not the database
+format. The reader was written from the specification worked out by the open-source
+python-gdb project (Capriotti, 2026), without using its code. Features that were not seen in
+public files may be missing; whatever does not fit the description is refused or reported.
+
+**Grids.** Version 2 `.grd` files are read: integer or floating-point values, by row or by
+column, compressed or not, with the CRS from the `.gi` or `.xml` file beside them. Rotated and
+colour (RGB) grids are refused. Surfer grids have the same extension; the importer tells them
+apart by their first bytes.
+
+**Only reading.** To bring results back into Oasis montaj, export GeoTIFF or Surfer grids and
+Geosoft-style XYZ, which it imports.
+
+**Common mistakes.** An ESRI *file geodatabase* also ends in `.gdb`, but is a folder. It is a
+different format and is not read. A database often holds several versions of the field (raw,
+compensated, levelled, gridded residual): the channel names alone do not say which is which.
+Read the survey report before you choose one.
+
 ## IAGA-2002 observatory files
 
 Geomagnetic observatories publish their records in IAGA-2002, served by

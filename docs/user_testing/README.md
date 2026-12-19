@@ -110,7 +110,7 @@ What should happen in each task, and what to watch for. Testers do not see this.
 - **Example files:** *File → Write example data files…*. It writes seven files.
   The two they need are `ground_survey_raw.csv` and `base_station.csv`.
 - **Project:** *New project* on the start page, or *File → New project…*.
-- **Ground survey:** *File → Import table (CSV/TXT/XYZ)…* (Ctrl+I), or drop the
+- **Ground survey:** *File → Import table (CSV/TXT/XYZ/GDB)…* (Ctrl+I), or drop the
   file on the window.
   - **Readable records:** 2,508, with 3 malformed records excluded.
   - **What the values are:** Total field.

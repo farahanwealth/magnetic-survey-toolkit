@@ -20,6 +20,7 @@ from magsurvey.core.dataset import (
     GridDataset,
     Provenance,
     SurveyDataset,
+    VolumeDataset,
 )
 
 __all__ = [
@@ -30,4 +31,5 @@ __all__ = [
     "GridDataset",
     "Provenance",
     "SurveyDataset",
+    "VolumeDataset",
 ]

@@ -60,7 +60,7 @@ def _run_probe(extra: list[str], timeout: float):
 
 
 def gpu_views_check(timeout: float = 180.0) -> tuple[bool, bool, str]:
-    """(OpenGL usable, all three 3D views drawn, reason): draws the views on
+    """(OpenGL usable, all 3D views drawn, reason): draws the views on
     synthetic data in a separate process, where a VTK crash cannot take the caller
     down. Used by the self-test."""
     import subprocess
@@ -102,7 +102,7 @@ class Scene:
     """What was drawn: the vertical scale (drawing height = true height × zscale)
     and the data, for the value read-out under the mouse."""
 
-    kind: str  # "relief", "depths" or "readings"
+    kind: str  # "relief", "depths", "readings" or "volume"
     zscale: float = 1.0
     grid: GridDataset | None = None
     unit: str = ""
@@ -112,6 +112,8 @@ class Scene:
     survey_xyzv: tuple | None = None
     plane_height: float = 0.0
     side: float = 1.0
+    #: the 3-D model (a VolumeDataset)
+    volume: object | None = None
     #: actors picked first (the depth spheres), then the others (surface, plane, lines)
     pick_first: list = field(default_factory=list)
     pick_main: list = field(default_factory=list)
@@ -387,6 +389,39 @@ def draw_readings(pl, survey: SurveyDataset, style: MapStyle, *, exaggeration: f
     return scene
 
 
+def draw_volume(pl, vol, style: MapStyle, *, cutoff: float, exaggeration: float = 1.0, text_colour: str = "black",
+                box_colour: str = "#bbbbbb") -> Scene:
+    """The cells of a 3-D model whose values are at least ``cutoff`` in size, inside the model's
+    outline. Exaggeration 1 is true scale."""
+    import pyvista as pv
+
+    from magsurvey.viz.volumes import volume_limits
+
+    z = float(exaggeration)
+    west, east, south, north = vol.extent
+    grid = pv.RectilinearGrid(np.linspace(west, east, vol.nx + 1), np.linspace(south, north, vol.ny + 1),
+                              -vol.depth_edges[::-1] * z)
+    grid.cell_data["value"] = vol.values[::-1].ravel()
+    grid.cell_data["size"] = np.nan_to_num(np.abs(vol.values[::-1]), nan=-np.inf).ravel()
+    cells = grid.threshold(cutoff, scalars="size")
+    lo, hi = volume_limits(vol)
+    unit, lu = vol.meta.field_unit or "", _length_unit(vol.meta)
+    actors = []
+    if cells.n_cells:
+        actors = [pl.add_mesh(cells, scalars="value", cmap=style.cmap, clim=(lo, hi), show_scalar_bar=False,
+                              ambient=0.3, diffuse=0.75, name="cells")]
+        _bar(pl, unit, text_colour, None, 0.9)
+    pl.add_mesh(pv.Box(bounds=grid.bounds).extract_all_edges(), color=box_colour, line_width=1, name="outline",
+                pickable=False)
+    scene = Scene("volume", zscale=z, unit=unit, length_unit=lu, side=max(east - west, north - south),
+                  pick_main=actors, volume=vol)
+    anchors = draw_axes(pl, (west, east), (south, north), (-float(vol.depth_edges[-1]), -float(vol.depth_edges[0])), z,
+                        titles=(f"Easting [{lu}]", f"Northing [{lu}]", f"Height [{lu}]"), colour=text_colour,
+                        box_colour=box_colour)
+    scene.fit_points = _fit_points([pv.Box(bounds=grid.bounds)], anchors)
+    return scene
+
+
 def _fit_points(meshes, anchors: np.ndarray, n: int = 3000) -> np.ndarray:
     """A sample of the drawn points plus the axis labels' positions, for framing."""
     parts = [np.asarray(anchors, float)]
@@ -506,6 +541,14 @@ def read_out(scene: Scene, world: tuple[float, float, float], tolerance: float |
         if 0 <= i < g.ny and 0 <= j < g.nx and np.isfinite(g.values[i, j]):
             return f"{where}: {g.values[i, j]:,.4g} {scene.unit}"
         return where
+    if scene.kind == "volume" and scene.volume is not None:
+        vol = scene.volume
+        depth = -z
+        # the point picked lies on a cell's face: step a little into the cell, away from the viewer
+        k = vol.layer_at(depth + 1e-6 * vol.depth_edges[-1])
+        v = vol.section([e], [n])[k, 0]
+        text = f"{where}, depth {max(depth, 0.0):,.0f} {lu}"
+        return f"{text}: {v:.4g} {scene.unit}" if np.isfinite(v) else text
     if scene.kind == "readings" and scene.survey_xyzv is not None:
         x, y, zz, v = scene.survey_xyzv
         dist = np.hypot(x - e, y - n)

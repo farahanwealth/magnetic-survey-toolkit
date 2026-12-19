@@ -150,9 +150,24 @@ REFERENCES: dict[str, dict[str, str]] = {
                    "Counties, New Mexico, and Costilla County, Colorado. U.S. Geological Survey Open-File Report "
                    "2006-1170. https://pubs.usgs.gov/of/2006/1170/",
                    "used_for": "Real raw line data processed end to end (validation)", "verified": "web"},
+    "McCafferty2016data": {"citation": "McCafferty, A. E. (2016). Helicopter magnetic and gravity gradiometry survey "
+                                       "over the Pea Ridge iron mine and surrounding area, southeast Missouri, 2014. U.S. "
+                                       "Geological Survey data release. doi:10.5066/F78P5XM4.",
+                           "used_for": "Real survey over a known orebody, inverted (validation)", "verified": "web"},
+    "Seeger2001": {"citation": "Seeger, C. M., Nuelle, L. M., Day, W. C., Sidder, G. B., Marikos, M. A., & Smith, D. C. "
+                               "(2001). Geologic maps and cross sections of mine levels at the Pea Ridge iron mine, "
+                               "Washington County, Missouri. U.S. Geological Survey Miscellaneous Field Studies Map "
+                               "MF-2353. https://pubs.usgs.gov/publication/mf2353",
+                   "used_for": "The mapped ore that the Pea Ridge models are compared with (validation)", "verified": "web"},
+    "Vatankhah2023": {"citation": "Vatankhah, S., Huang, X., Renaut, R. A., Mickus, K., & Lin, J. (2023). Joint Gramian "
+                                  "inversion of gravity, magnetic and gravity gradient tensor data for the modelling of "
+                                  "Mesoproterozoic iron oxide deposits, southeast Missouri, USA. Geophysical Journal "
+                                  "International, 235(2), 1064–1085. doi:10.1093/gji/ggad290.",
+                      "used_for": "Published inversion of the Pea Ridge survey and susceptibilities of its ore (validation)",
+                      "verified": "web"},
     "Crameri2020": {"citation": "Crameri, F., Shephard, G. E., & Heron, P. J. (2020). The misuse of colour in "
                     "science communication. Nature Communications, 11, 5444. doi:10.1038/s41467-020-19160-7",
-                    "used_for": "Perceptually uniform default colour map; rainbow maps kept only for comparison",
+                    "used_for": "Notes on the default aeromagnetic rainbow (false edges); perceptually uniform maps offered",
                     "verified": "standard"},
     "GA2023Yathong": {"citation": "Geoscience Australia (2023). Yathong Magnetic Gradient and Radiometric Survey, "
                       "NSW, 2023, (P5023), Magnetic Line Data - Reduced. eCat 149221. "
@@ -192,6 +207,33 @@ REFERENCES: dict[str, dict[str, str]] = {
                                    "Geophysical Journal International, 227(3), 1768–1783.",
                        "used_for": "Block-averaged sources; damping by cross-validation; limits of dense solvers",
                        "verified": "standard"},
+    "TalwaniHeirtzler1964": {"citation": "Talwani, M., & Heirtzler, J. R. (1964). Computation of magnetic anomalies "
+                                         "caused by two-dimensional structures of arbitrary shape. In G. A. Parks (Ed.), "
+                                         "Computers in the Mineral Industries, Part 1 (Stanford University Publications, "
+                                         "Geological Sciences, 9), 464–480.",
+                             "used_for": "Modelling a profile with polygonal bodies (the idea; the formulas used here are "
+                                         "derived for bodies of limited strike length)", "verified": "standard"},
+    "LiOldenburg1996": {"citation": "Li, Y., & Oldenburg, D. W. (1996). 3-D inversion of magnetic data. Geophysics, "
+                                    "61(2), 394–408. doi:10.1190/1.1443968.",
+                        "used_for": "3-D susceptibility inversion: depth weighting, smoothness, choice of the trade-off "
+                                    "by the misfit", "verified": "web"},
+    "MoreToraldo1991": {"citation": "Moré, J. J., & Toraldo, G. (1991). On the solution of large quadratic programming "
+                                    "problems with bound constraints. SIAM Journal on Optimization, 1(1), 93–113. "
+                                    "doi:10.1137/0801008.",
+                        "used_for": "Solver of the 3-D inversion: conjugate gradients with limits on the susceptibility",
+                        "verified": "web"},
+    "Capriotti2026": {"citation": "Capriotti, J. (2026). python-gdb: the Geosoft .gdb binary format, reference "
+                                  "specification (MIT licence). https://pypi.org/project/python-gdb/.",
+                      "used_for": "Layout of Geosoft databases. The reader was written from this description; the "
+                                  "project's code is not used", "verified": "web"},
+    "Williams1991": {"citation": "Williams, R. N. (1991). An extremely fast Ziv-Lempel data compression algorithm. "
+                                 "Proceedings of the Data Compression Conference, Snowbird, Utah, 362–371.",
+                     "used_for": "LZRW1, the 'speed' compression inside Geosoft files", "verified": "standard"},
+    "GlenEarney2024": {"citation": "Glen, J. M., & Earney, T. E. (2024). GeoDAWN: Airborne magnetic and radiometric "
+                                   "surveys of the northwestern Great Basin, Nevada and California. U.S. Geological Survey "
+                                   "data release. doi:10.5066/P93LGLVQ (CC0 1.0).",
+                       "used_for": "Validation of the Geosoft readers: the same survey is published as GDB and CSV, and "
+                                   "as GRD and GeoTIFF", "verified": "web"},
 }
 
 

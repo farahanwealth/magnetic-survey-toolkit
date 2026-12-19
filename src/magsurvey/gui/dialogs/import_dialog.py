@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QSpinBox, QSplitter, QTableView, QToolButton, QVBoxLayout, QWidget,
 )
 
+from magsurvey.core.errors import ImportFormatError
 from magsurvey.core.units import SUPPORTED_FIELD_UNITS
 from magsurvey.gui import theme as th
 from magsurvey.gui.icons import themed
@@ -65,8 +66,10 @@ ROLE_LABELS = {
     "station": ("Station / fiducial", ""),
 }
 ROLE_ORDER = ("field", "x", "y", "lon", "lat", "time", "elevation", "line", "line_type", "station")
-#: Delimiter-combo data value meaning "laid out by an ASEG-GDF2 .dfn".
+#: Delimiter-combo data values for files whose layout is not a delimiter: sniffer format -> (value, label).
 GDF_DELIM = "__aseg_gdf2__"
+GDB_DELIM = "__geosoft_gdb__"
+LAYOUTS = {"aseg_gdf2": (GDF_DELIM, "ASEG-GDF2 (.dfn)"), "geosoft_gdb": (GDB_DELIM, "Geosoft database")}
 #: Short role names for the preview-table headers.
 ROLE_TAGS = {"field": "values ★", "x": "x", "y": "y", "lon": "lon", "lat": "lat", "time": "time",
              "elevation": "height", "line": "line", "line_type": "line type", "station": "station"}
@@ -234,7 +237,7 @@ class KindSelector(QWidget):
 class ImportDialog(QDialog):
     def __init__(self, parent=None, path: str | None = None):
         super().__init__(parent)
-        self.setWindowTitle("Import survey table (CSV / TXT / XYZ)")
+        self.setWindowTitle("Import survey table (CSV / TXT / XYZ / GDB)")
         self.setAcceptDrops(True)
         self.sniff = None
         self._conflicts: list[str] = []
@@ -498,7 +501,7 @@ class ImportDialog(QDialog):
 
     # ------------------------------------------------------------------ file
     def _browse(self):
-        p, _ = QFileDialog.getOpenFileName(self, "Survey file", "", "Survey data (*.csv *.txt *.xyz *.dat *.dfn);;All files (*)")
+        p, _ = QFileDialog.getOpenFileName(self, "Survey file", "", "Survey data (*.csv *.txt *.xyz *.dat *.dfn *.gdb);;All files (*)")
         if p:
             self.load(p)
 
@@ -512,8 +515,13 @@ class ImportDialog(QDialog):
     def load(self, path: str, delimiter: str | None = None) -> None:
         if not path or not Path(path).is_file():
             return
+        try:
+            s = sniff_file(path, delimiter=None if delimiter in (GDF_DELIM, GDB_DELIM) else delimiter)
+        except ImportFormatError as exc:
+            QMessageBox.warning(self, "This file cannot be read", str(exc))
+            return
         self.path.setText(path)
-        self.sniff = s = sniff_file(path, delimiter=delimiter)
+        self.sniff = s
         self._nodata_prefilled = False
         self._crs_prefilled = False
         self._crs_from_proj = False
@@ -521,14 +529,15 @@ class ImportDialog(QDialog):
         self._last_key = None
         self._columns = None
         self._update_cols_btn()
-        gdf = s.format == "aseg_gdf2"
+        gdf, gdb = s.format == "aseg_gdf2", s.format == "geosoft_gdb"
         for w in (self.delim, self.header):
             w.blockSignals(True)
-        i_gdf = self.delim.findData(GDF_DELIM)
-        if i_gdf >= 0:
-            self.delim.removeItem(i_gdf)
-        if gdf:
-            self.delim.insertItem(0, "ASEG-GDF2 (.dfn)", GDF_DELIM)
+        for value, _ in LAYOUTS.values():
+            if self.delim.findData(value) >= 0:
+                self.delim.removeItem(self.delim.findData(value))
+        if s.format in LAYOUTS:
+            value, text = LAYOUTS[s.format]
+            self.delim.insertItem(0, text, value)
             self.delim.setCurrentIndex(0)
         else:
             self.delim.setCurrentIndex(max(0, self.delim.findData(s.delimiter)))
@@ -539,6 +548,9 @@ class ImportDialog(QDialog):
         if gdf:
             self.file_info.setText(f"{Path(s.path).name} · {size / 1e6:.2f} MB · ASEG-GDF2, {s.delimiter_name} "
                                    "records laid out by its .dfn")
+        elif gdb:
+            self.file_info.setText(f"{Path(s.path).name} · {size / 1e6:.2f} MB · Geosoft database, "
+                                   f"{len(s.column_info)} channel(s)")
         else:
             self.file_info.setText(f"{Path(path).name} · {size / 1e6:.2f} MB · {s.delimiter_name}"
                                    + (f" · header on line {s.header_line}" if s.header_line else " · no header row")
@@ -577,6 +589,10 @@ class ImportDialog(QDialog):
             for w in (self.delim, self.header):
                 w.setEnabled(False)
                 w.setToolTip("Set by the .dfn definition file of this ASEG-GDF2 data set.")
+        elif gdb:
+            for w in (self.delim, self.header):
+                w.setEnabled(False)
+                w.setToolTip("A Geosoft database stores its channels itself; there is nothing to set.")
         self._roles_changed()
 
     def _resniff_delim(self):
@@ -631,7 +647,7 @@ class ImportDialog(QDialog):
         roles = {r: cb.currentData() for r, cb in self.role_combos.items() if cb.currentData()}
         delim = self.delim.currentData()
         return ImportSpec(
-            path=self.path.text(), delimiter="auto" if delim in (None, GDF_DELIM) else delim,
+            path=self.path.text(), delimiter="auto" if delim in (None, GDF_DELIM, GDB_DELIM) else delim,
             format=self.sniff.format if self.sniff else "auto",
             header_line=self.header.value() or None, roles=roles, crs=self.crs.currentText().strip() or None,
             field_unit=self.unit.currentText(), field_kind=self.kind.currentData() or "unknown",
@@ -893,6 +909,9 @@ class ImportDialog(QDialog):
                 continue
             if wmsg not in shown:
                 items.append(("warn", wmsg))
+        if self.sniff is not None and self.sniff.format == "geosoft_gdb":
+            items.append(("info", "Geosoft database: channels, lines and tie lines as stored; dummy values are missing "
+                                  "values"))
         if self.sniff is not None and self.sniff.format == "aseg_gdf2":
             items.append(("info", f"ASEG-GDF2: {rep.delimiter} records, columns, units and NULL values from the "
                                   ".dfn (departures from the standard are listed in the report)"))
@@ -904,7 +923,7 @@ class ImportDialog(QDialog):
         self.status_title.setText("Ready to import" + (" — but check the declaration" if self._conflicts else "")
                                   if ready else "Almost there — " + str(len(todo)) + " choice(s) left")
         if rep.sampled and rep.bytes_read:  # the whole file is imported: give its size, not the checked head's
-            est = rep.n_records * rep.file_bytes / rep.bytes_read
+            est = rep.total_records or rep.n_records * rep.file_bytes / rep.bytes_read
             self.import_btn.setText(f"Import all (about {est / 1e6:,.1f} million records)" if est >= 1e6
                                     else f"Import all (about {est:,.0f} records)")
         else:

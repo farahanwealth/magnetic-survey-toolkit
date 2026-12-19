@@ -2,7 +2,10 @@
 
 * Native: ``.npz`` (exact float64 values) + JSON metadata — used inside projects.
 * GeoTIFF, ESRI ASCII (``.asc``) and Surfer ASCII (``.grd``, DSAA) through GDAL
-  via the optional ``rasterio`` dependency. GXF can be *read* through GDAL's GXF
+  via the optional ``rasterio`` dependency, read and written. Surfer 6 and 7
+  binary grids (``.grd``) are read; the tests build them from the format
+  description, not with GDAL. Geosoft binary ``.grd`` is read by
+  :mod:`magsurvey.io.geosoft_grd`. GXF can be *read* through GDAL's GXF
   driver but is marked experimental because it has not been tested here against
   files from commercial software.
 
@@ -98,8 +101,12 @@ def write_raster(grid: GridDataset, path: str | Path) -> Path:
 def read_raster(path: str | Path, *, field_kind: str = "unknown", unit: str = "nT",
                 name: str | None = None) -> tuple[GridDataset, list[str]]:
     """Read a single-band raster grid. Returns (grid, notes)."""
-    rasterio = _require_rasterio()
+    from magsurvey.io import geosoft_grd
+
     path = Path(path)
+    if path.suffix.lower() == ".grd" and path.is_file() and geosoft_grd.is_geosoft_grd(path):
+        return _read_geosoft(path, field_kind, unit, name)
+    rasterio = _require_rasterio()
     notes: list[str] = []
     if path.suffix.lower() in EXPERIMENTAL_READ:
         notes.append(f"{path.suffix} import is EXPERIMENTAL (via GDAL; not validated against "
@@ -107,7 +114,11 @@ def read_raster(path: str | Path, *, field_kind: str = "unknown", unit: str = "n
     try:
         src = rasterio.open(path)
     except Exception as exc:
-        raise ImportFormatError(f"Could not open raster {path}: {exc}") from exc
+        hint = ""
+        if path.suffix.lower() == ".grd":
+            hint = (" It is neither a Surfer grid (ASCII, Surfer 6 or 7) nor a Geosoft version-2 grid. Export it from "
+                    "the program that wrote it as GeoTIFF, ESRI ASCII or GXF and import that.")
+        raise ImportFormatError(f"Could not open raster {path}: {exc}.{hint}") from exc
     with src:
         if src.count != 1:
             notes.append(f"Raster has {src.count} bands; only band 1 was read.")
@@ -149,6 +160,36 @@ def read_raster(path: str | Path, *, field_kind: str = "unknown", unit: str = "n
     if not np.isfinite(data_n).any():
         raise MetadataError("Raster contains no valid values")
     return GridDataset(values=data_n, x0=x0, y0=y0, dx=dx, dy=dy, meta=meta), notes
+
+
+def _read_geosoft(path: Path, field_kind: str, unit: str, name: str | None) -> tuple[GridDataset, list[str]]:
+    from magsurvey.io import geosoft_grd
+    from magsurvey.io.crs import epsg_for_name
+
+    g = geosoft_grd.read_geosoft_grd(path)
+    notes = list(g.notes)
+    crs = None
+    if g.crs_name:
+        match = (f"EPSG:{g.crs_name}", g.crs_name) if g.crs_name.isdigit() else epsg_for_name(g.crs_name)
+        if match:
+            crs = match[0]
+            notes.append(f"Coordinate system from the file beside the grid: '{g.crs_name}' = {crs}.")
+        else:
+            notes.append(f"The file beside the grid names the coordinate system '{g.crs_name}', which has no exact EPSG "
+                         "match. Declare it with 'Declare / correct metadata'.")
+    if crs is None and not g.crs_name:
+        notes.append("No coordinate system was found (Oasis montaj keeps it in a .grd.gi or .grd.xml file beside the "
+                     "grid); coordinates treated as local until you declare it.")
+    if not np.isfinite(g.values).any():
+        raise MetadataError("The grid contains no valid values")
+    if field_kind == "unknown":
+        notes.append("Declare what the grid values are (field kind) before processing.")
+    meta = DatasetMeta(name=name or path.stem, field_kind=FieldKind(field_kind), field_unit=unit,
+                       quantity=FieldKind(field_kind).description, crs=crs,
+                       xy_unit="unknown" if crs is None else _xy_unit(crs),
+                       provenance=Provenance(operation="io.import_grid", parameters={
+                           "path": str(path), "field_kind": field_kind, "unit": unit}))
+    return GridDataset(values=g.values, x0=g.x0, y0=g.y0, dx=g.dx, dy=g.dy, meta=meta), notes
 
 
 def _mask_nodata(data: np.ndarray, driver: str, nodata: float | None) -> list[str]:

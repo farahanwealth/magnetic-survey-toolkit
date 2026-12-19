@@ -35,13 +35,16 @@ def main() -> None:
     g = p.run("gridding.grid", {"survey": an.id}, {"cell_size": 2.5, "blank_distance": 15.0}).output
     for si in (3.0, 1.0):
         p.run("interpretation.euler", {"grid": g.id}, {"structural_index": si, "window": 12, "observation_height": 2.0})
+    vol = p.run("modelling.invert_susceptibility", {"grid": g.id}, dict(
+        field_intensity=48735.0, field_inclination=63.7, field_declination=5.0, height=2.0, cell_size=20.0,
+        noise=5.0, depth=80.0)).output
     w = MainWindow()
     w.resize(1200, 800)
     w.set_project(Project.open(pdir))
     w.show()
     pump(0.6)
     v = w.view3d
-    for did, mode, contours in ((g.id, RELIEF, True), (g.id, SCENE, False), (an.id, None, False)):
+    for did, mode, contours in ((g.id, RELIEF, True), (g.id, SCENE, False), (an.id, None, False), (vol.id, None, False)):
         w.tree.setCurrentItem(w.datasets.items[did])
         pump(0.3)
         w.show_tab(5)

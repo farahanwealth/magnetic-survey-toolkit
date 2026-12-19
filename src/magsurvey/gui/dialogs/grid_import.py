@@ -24,7 +24,7 @@ class GridImportDialog(QDialog):
         self.setWindowTitle("Import grid")
         self.setMinimumWidth(600)
         self.path = QLineEdit(path)
-        self.path.setPlaceholderText("GeoTIFF, ESRI ASCII (.asc) or Surfer (.grd) grid")
+        self.path.setPlaceholderText("GeoTIFF, ESRI ASCII (.asc), Surfer or Geosoft (.grd) grid")
         browse = button("Choose file…", icon="folder")
         browse.clicked.connect(self._browse)
         self.kind = QComboBox()
@@ -33,7 +33,8 @@ class GridImportDialog(QDialog):
             self.kind.addItem(t, v)
         self.unit = QLineEdit("nT")
         self.note = Note("Toolkit metadata (field kind, unit, CRS) is restored automatically from GeoTIFFs written "
-                         "by this toolkit; for other files declare it here. The CRS is read from the file.", "info")
+                         "by this toolkit; for other files declare it here. The CRS is read from the file (for a Geosoft grid, from the "
+                         ".grd.gi or .grd.xml file beside it).", "info")
         self.ok = button("Import grid", "primary", icon="import")
         self.ok.clicked.connect(self.accept)
         cancel = button("Cancel")

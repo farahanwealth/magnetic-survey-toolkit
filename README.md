@@ -7,7 +7,8 @@ survey data** — with complete processing provenance and validated algorithms.
 > **Status: 0.1.1 (alpha).** The scientific engine is tested against analytical
 > solutions and independent implementations (see [docs/VALIDATION.md](docs/VALIDATION.md)).
 > It has also been run on real public data: raw airborne line data from a USGS
-> survey were processed end to end and compared with the published grid. The
+> survey were processed end to end and compared with the published grid, and a survey
+> over a mined orebody was inverted and compared with the mine maps. The
 > desktop interface was redesigned for ease of use. It is tested automatically but
 > has not yet had a usability study. Please report issues.
 
@@ -29,16 +30,16 @@ survey data** — with complete processing provenance and validated algorithms.
 
 | Area | Implemented |
 |---|---|
-| Import | CSV/TXT/XYZ (delimiter and header sniffing; Geosoft-style `Line`/`Tie` tags; malformed, missing, non-numeric, duplicate and sentinel reporting; unit conversion; time zones and midnight rollover); **ASEG-GDF2** line data (`.dfn` definitions; files of tens of millions of records read in chunks, chosen columns only); **IAGA-2002** observatory files; GeoTIFF, ESRI ASCII and Surfer ASCII grids (GDAL); a check of the declared CRS against the file's own longitude/latitude, down to datum offsets of a metre |
+| Import | CSV/TXT/XYZ (delimiter and header sniffing; Geosoft-style `Line`/`Tie` tags; malformed, missing, non-numeric, duplicate and sentinel reporting; unit conversion; time zones and midnight rollover); **ASEG-GDF2** line data (`.dfn` definitions; files of tens of millions of records read in chunks, chosen columns only); **Geosoft** (Oasis montaj) databases (`.gdb`) and binary grids (`.grd`), without Oasis montaj; **IAGA-2002** observatory files; GeoTIFF, ESRI ASCII and Surfer grids (ASCII, Surfer 6 and 7 binary; GDAL); a check of the declared CRS against the file's own longitude/latitude, down to datum offsets of a metre |
 | QC | Spikes (median-of-3 residual, Hampel), fourth-difference noise (with the rounding floor of the values), duplicates, gaps, sampling intervals, time reversals, GPS speed, missing GPS fixes at (0, 0), line identification and line/tie classification — flags only, nothing deleted |
 | Corrections | Diurnal (base station, observatory or a base column; explicit datum, no extrapolation); drift from base loops; lag (parallax); IGRF-14 main-field removal; tie-line levelling (4 methods including robust network adjustment; crossover and per-tie tables); microlevelling |
 | Gridding | Minimum curvature with tension, linear, cubic, IDW, nearest; **ordinary kriging** with a fitted variogram, cross-validation and a standard-deviation grid; **equivalent sources** that use the readings' heights and grid at any height; automatic cell-size suggestion; blanking by distance to data; traverse lines only |
 | Transforms | ∂/∂x, ∂/∂y, vertical derivatives, THD, analytic signal, tilt, tilt-THD, theta map; upward and stabilised downward continuation; RTP (with pseudo-inclination option), RTE; Butterworth/Gaussian low-, high- and band-pass; directional filter; regional–residual (robust polynomial, continuation, wavelength) |
 | Analysis | Radially averaged power spectrum and spectral depth; grid differences; profiles; grid sampling |
 | Interpretation aids | Euler deconvolution; horizontal-gradient maxima (edge detection) |
-| Modelling | Dipole, sphere, prism, block, dipping dyke, sill, fault step; synthetic surveys and grids (labelled SYNTHETIC) |
-| Visualisation | Maps (colour, contours, shaded relief, perceptually uniform colour maps), line and grid profiles, comparison views; **3D views** on the graphics card (PyVista/VTK): a grid as lit relief, Euler depth estimates below their grid, a survey's lines at their elevations, with the value under the mouse |
-| Output | CSV + JSON metadata, Geosoft-style XYZ, GeoPackage, GeoTIFF/ASC/GRD, PNG/SVG/PDF figures, HTML and PDF processing reports, replayable recipes |
+| Modelling | **Profile models**: draw bodies in a section, 2-D or with ends (2¾-D), induced and remanent, see their anomaly change as you drag, and fit susceptibility, position or shape; **3-D susceptibility inversion** of a grid; dipole, sphere, prism, block, dipping dyke, sill, fault step; synthetic surveys and grids (labelled SYNTHETIC) |
+| Visualisation | Maps (the standard aeromagnetic colour scale or perceptually uniform ones, contours, shaded relief), line and grid profiles, comparison views; **3D views** on the graphics card (PyVista/VTK): a grid as lit relief, Euler depth estimates below their grid, a survey's lines at their elevations, the cells of a 3-D model, with the value under the mouse; depth slices and vertical sections |
+| Output | CSV + JSON metadata, Geosoft-style XYZ, GeoPackage, GeoTIFF/ASC/GRD, 3-D models as UBC-GIF mesh, CSV or VTK, PNG/SVG/PDF figures, HTML and PDF processing reports, replayable recipes |
 
 ## Download the Windows application
 
@@ -76,7 +77,7 @@ magsurvey-gui            # or: magsurvey gui ./my_project
 
 1. On the start page choose **Example project** (synthetic ground and airborne
    surveys, already imported with their declarations), or **New project**.
-2. **Import data** (or drop a CSV/TXT/XYZ file on the window): column roles,
+2. **Import data** (or drop a CSV, TXT, XYZ or Geosoft GDB file on the window): column roles,
    no-data markers and the CRS of longitude/latitude columns are filled in for you
    to check; declare what the values are; the live checklist says when it is ready.
 3. Select a dataset. The panel on the right shows the **suggested next steps** with
@@ -124,12 +125,23 @@ node-registered with row 0 at the south. Details: [docs/theory/conventions.md](d
 
 ## Validation
 
-Validation covers 316 automated tests. Highlights from measured results:
+Validation covers 432 automated tests. Highlights from measured results:
 
 - Prism model vs Harmonica: agreement to 1e-14.
 - Vertical derivative, upward continuation and RTP vs analytical fields: errors below 1% of peak.
 - IGRF-14 vs ppigrf: within 0.0003 nT at model epochs.
 - The full raw-data correction chain recovers a known anomaly to the noise level.
+- Profile bodies vs the prism formula: agreement to 2e-15; a body with sloping
+  sides vs a staircase of Harmonica prisms: 7e-7 with 400 steps, shrinking as they get finer.
+- 3-D inversion of a known block: always at the right place on the map, but 9–36 m too
+  deep and with 1.4–2.7 times the true amount. The program says so with every result.
+- Real data, 3-D inversion over the Pea Ridge orebody (USGS survey, Missouri), with criteria fixed
+  beforehand: 155 m from the mapped ore and on its strike in all 12 runs. With the default data error it
+  came out too deep, which the program points out; with the error measured on the tie lines it was inside
+  the known range. The body's width and susceptibility could not be recovered
+  ([details](examples/usgs_pea_ridge/README.md)).
+- Real data, a USGS Geosoft database (2.9 million records, 27 channels) and 13 Geosoft
+  grids: every value equals the CSV and GeoTIFF files that the USGS publishes beside them.
 - Real data, USGS Santa Fe East helicopter survey: the raw line data were processed
   end to end. The final grid matches the published USGS grid to a std of 3.3 nT
   about a constant, with a correlation of 0.9996.
@@ -153,8 +165,9 @@ See [docs/VALIDATION.md](docs/VALIDATION.md) for every test, tolerance and justi
 
 Potential-field interpretation is non-unique. This software performs mathematical
 processing and provides interpretation *aids* (edges, depth estimates) under stated
-assumptions. It does not identify lithologies, deposits or structures; that
-requires geological judgement and independent evidence.
+assumptions. Models and inversions show *one* distribution of magnetisation that
+explains the data; others do so equally well. It does not identify lithologies,
+deposits or structures; that requires geological judgement and independent evidence.
 
 ## Licence
 

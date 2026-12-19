@@ -41,7 +41,7 @@ class DatasetDelegate(QStyledItemDelegate):
         kind = info.get("field_kind", "unknown")
         fg, bg = t.kind_colors(kind)
         # icon: survey points or grid, in the field-kind colour
-        ic = make_icon("grid" if info.get("kind") == "grid" else "points", fg, 16)
+        ic = make_icon({"grid": "grid", "volume": "model"}.get(info.get("kind"), "points"), fg, 16)
         ic.paint(p, QRectF(r.left() + 9, r.center().y() - 8, 16, 16).toRect())
         chip_font = th.font("display", 7.5, QFont.DemiBold)
         chip_txt = th.KIND_LABELS.get(kind, kind).upper()
@@ -59,11 +59,14 @@ class DatasetDelegate(QStyledItemDelegate):
         sub_font = th.font("ui", th.BASE_PT - 1)
         p.setFont(sub_font)
         p.setPen(QColor(t.text_muted))
-        sub = QFontMetricsF(sub_font).elidedText(info.get("subtitle", ""), Qt.ElideRight, r.right() - 8 - x0)
-        p.drawText(QRectF(x0, r.top() + 22, r.right() - 8 - x0, 18), Qt.AlignLeft | Qt.AlignVCenter, sub)
+        room = r.right() - 8 - x0
         if info.get("synthetic"):
-            paint_chip(p, r.right() - 6, r.top() + 31, "SYNTHETIC", t.danger, t.danger_soft, th.font("display", 7),
-                       align_right=True)
+            room -= 4 + paint_chip(p, r.right() - 6, r.top() + 31, "SYNTHETIC", t.danger, t.danger_soft,
+                                   th.font("display", 7), align_right=True)
+            p.setFont(sub_font)
+            p.setPen(QColor(t.text_muted))
+        sub = QFontMetricsF(sub_font).elidedText(info.get("subtitle", ""), Qt.ElideRight, room)
+        p.drawText(QRectF(x0, r.top() + 22, room, 18), Qt.AlignLeft | Qt.AlignVCenter, sub)
         p.restore()
 
 
@@ -130,7 +133,7 @@ class DatasetPanel(QFrame):
                 origin = REGISTRY[op].title
             else:
                 origin = "derived"
-            noun = "grid" if e["kind"] == "grid" else "points"
+            noun = {"grid": "grid", "volume": "3-D model"}.get(e["kind"], "points")
             it = QTreeWidgetItem([label_txt])
             it.setData(0, Qt.UserRole, did)
             it.setData(0, INFO, {"kind": e["kind"], "field_kind": e["field_kind"], "synthetic": e.get("synthetic"),

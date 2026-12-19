@@ -22,6 +22,10 @@ Done (see the changelog and `docs/VALIDATION.md`):
   records, 7.7 GB) imported, levelled, gridded and microlevelled, each stage compared
   with the contractor's; two AWAGS line sets read.
 - ~~Chunked import of large ASEG-GDF2 files~~ (and a column choice).
+- ~~Geosoft databases and binary grids~~ read without Oasis montaj, checked against the
+  CSV and GeoTIFF files of a USGS survey.
+
+- ~~A real survey over known geology, inverted~~: USGS Pea Ridge, compared with the mine maps.
 
 Still open:
 
@@ -49,7 +53,7 @@ Still open:
 - ~~A 3-D view~~ (relief, Euler depths below their grid, readings at their
   elevations), drawn on the GPU with PyVista/VTK. Still open: showing several
   grids together (e.g. a relief coloured by another grid), forward-model bodies in
-  the depth view, and export of the scene for ParaView.
+  the depth view, and export of the scene for ParaView (3-D models already export as VTK).
 - A user-testing session with geophysics students on the redesigned interface
   (workflow rail, next-step guidance, Learn notes), and usability fixes. The kit
   (facilitator guide, tasks, observation log, questionnaire) is ready in
@@ -61,7 +65,15 @@ Still open:
 
 - Tilt-depth (Salem et al., 2007) and analytic-signal depth estimates.
 - Euler solution clustering and filtering; extended Euler for SI = 0.
-- 2.5-D polygon forward modelling along profiles (Talwani-type), with an interactive editor.
+- ~~Polygon modelling along profiles~~ (2-D and 2¾-D, remanence, fit), with an interactive
+  editor: done. Still open: bodies that share a boundary, topography in the section, and
+  fitting the dip of a body as one parameter.
+- ~~3-D susceptibility inversion~~: done for flat ground and one sensor height, and tested on a
+  real orebody. That test sets the order of what is still open: models with sharp edges (Lp norms),
+  because the smooth body came out several times too wide; self-demagnetisation, which matters over magnetite ore;
+  topography and draped readings; magnetisation of any direction (vector inversion), so that
+  remanent bodies need no second run; a comparison with MAG3D or SimPEG on a field data set.
+- Geosoft grids and databases from more producers; writing `.grd` files.
 - Structural-trend summaries (rose diagrams of edge orientations).
 
 ## 0.4 — advanced processing
@@ -94,4 +106,5 @@ Still open:
   hypothesis generator; never presented as conclusions.
 - **Heading correction / aircraft compensation**: requires cloverleaf/calibration
   data that the software cannot infer.
-- **Inversion**: use SimPEG; a future bridge may export models.
+- **Joint or constrained inversion** (drillholes, gravity, reference models): use SimPEG. The
+  UBC-GIF export carries the mesh and the model there.

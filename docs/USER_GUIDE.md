@@ -38,7 +38,7 @@ recent projects. Once a project is open, the window has five parts:
   next. These are name, what the values are, lineage, size, unit, CRS and the
   corrections already applied (✓ Diurnal, ✓ Main field…). A warning button opens the
   scientific warnings recorded when the dataset was made.
-- **Map / Table / Profile / Details / History / 3D** (centre, Ctrl+1…6). *Details*
+- **Map / Table / Profile / Details / History / 3D / Section** (centre, Ctrl+1…7). *Details*
   shows statistics, metadata and how the dataset was produced; *History* shows every
   step in readable form (raw JSON one click away). *3D* draws a grid as a lit
   relief surface, a grid with the Euler depth estimates made from it, or a survey's
@@ -47,6 +47,7 @@ recent projects. Once a project is open, the window has five parts:
   (oblique, from above, from the south or west), *Contours* adds contour lines,
   and the save button exports the view in print style. On a computer without
   OpenGL 3.2 (some remote desktops) the tab uses a simpler view and says why.
+  *Section* is for modelling: draw bodies under a profile (section 7 of this guide).
 - **The operation panel** (right). For the selected dataset it first shows
   **Suggested next** steps, each with its reason and a priority (*Do first*,
   *Recommended*, *Optional*), then the operations of the current stage. Opening an
@@ -66,8 +67,9 @@ Also useful:
 
 - **Ctrl+K** opens the command palette. Type `rtp`, `igrf`, `tilt`, `euler`,
   `grid`, `report`… and press Enter.
-- **Drop a file** on the window to import it: tables (.csv, .txt, .xyz, .dat), grids
-  (.tif, .asc, .grd) or a project folder.
+- **Drop a file** on the window to import it: tables (.csv, .txt, .xyz, .dat), Geosoft
+  databases (.gdb), grids (.tif, .asc, .grd) or a project folder.
+- **Stop** (status bar) ends a running operation. Nothing is stored then.
 - **Activity** (status bar) lists finished operations, warnings and errors.
   Double-click an error for its technical details.
 - The sun/moon button switches between the light (*Paper*) and dark (*Night*)
@@ -140,7 +142,9 @@ practise importing, do them yourself:
     ![3D tab: Euler depth estimates below the RTP grid](images/gui_3d.png)
 14. **Interpretation → Edge detection** on the RTP grid.
 15. **Project → Interpretation notes…**: write *your* hypotheses. They appear in
-    the report, separately from processing.
+    the report, separately from processing. **Project → Survey details…** records
+    the survey type, client, instrument, sensor height, line spacing and so on; they
+    appear in the report's first section.
 16. **File → Processing report (HTML/PDF)**. **File → Export processing recipe…**
     saves the workflow; **Re-play recipe** in a new project reproduces it.
 
@@ -277,6 +281,38 @@ warns if a diurnal correction is already recorded.
 with time is right. In the USGS files for Boulder (BOU) on 1 March 2024, the
 variation F minus the adjusted F is 22.00 nT at every one of the 360 minutes.
 
+### Geosoft (Oasis montaj) databases and grids
+
+Choose the `.gdb` file in **Import data**, as you would a text file. You do not need
+Oasis montaj.
+
+1. The table shows the channels as columns. Four more are added from the line
+   information: `line`, `line_type` (Line or Tie), `flight` and `fiducial`. If the database has
+   a channel of that name, the added one is called `gdb_line` and so on.
+2. **Choose the right field channel.** A database often holds several versions of the
+   field: raw, compensated, diurnally corrected, levelled. Read the survey report; the
+   names alone do not tell you. *What are the values?* must match your choice.
+3. The **CRS** box is filled with the system stored in the database, if it has an exact EPSG
+   code. Check it.
+4. A **time** channel holds plain numbers. Say what they are (decimal hours in the USGS file we
+   tested) before it can be used.
+5. Channels recorded less often than the others, such as an altimeter, have values only at the
+   records they were measured at. Nothing is interpolated. Channels holding spectra are left
+   out, and named.
+
+Geosoft **grids** (`.grd`) open with **File → Import grid**. Keep the `.gi` or `.xml` file beside
+the grid: it holds the coordinate system.
+
+*Back to Oasis montaj:* export grids as GeoTIFF and tables as Geosoft-style XYZ; it imports
+both. The toolkit does not write `.gdb` or binary `.grd` files.
+
+An ESRI *file geodatabase* also ends in `.gdb`, but it is a folder and a different format. It
+is not read.
+
+To practise with a real one: the USGS publishes the GeoDAWN airborne survey of Nevada and
+California both as Geosoft databases and as CSV ([data
+release](https://doi.org/10.5066/P93LGLVQ)). One flight block is about 3 million records.
+
 ### ASEG-GDF2 line data (Australia)
 
 Choose the `.dat` file in **Import data**. The `.dfn` next to it gives the column
@@ -386,19 +422,113 @@ What to look at:
 - **Microlevelling** removes about as much as the contractor's (0.32 against 0.43 nT RMS), but not in the
   same places. Its method is not described in the file, so it cannot be reproduced.
 
-## 7. Map controls
+## 7. Modelling: what could cause this anomaly?
+
+Both tools below answer "*could* the ground look like this?", never "*does* it?". Many
+different models explain the same data equally well. Theory note 5.7–5.8 explains why, and what
+can be trusted. The examples use the anomaly grid from section 1 (cell 2.5 m, blanking
+15 m); your numbers may differ in the last digit.
+
+### A profile with bodies in a section
+
+![Section tab: bodies below a profile, the readings and the calculated anomaly](images/gui_section.png)
+
+1. On the anomaly grid, click **Profile** in the map toolbar, then two points on either side of
+   the long dyke, at right angles to it; for example from (601218, 5207142) to
+   (601382, 5207028). *Extract profile from grid* opens with the coordinates filled in, where you
+   can also type them. Run it.
+2. Select the new profile and click the suggestion **Model this profile**. The **Section** tab
+   opens with one body under the anomaly. Points are the readings, the black line is the
+   model's anomaly with the regional, the dashed line the regional alone.
+3. Check **main field** (48 735 nT, I 63.7°, D 5.0°) and **sensor height** (2 m).
+4. Choose *Position and susceptibility* and press **Fit**. The misfit falls to about 1.3 nT, with
+   the body's top at about 13 m. The dyke's top is really at 10 m.
+5. Fit again with *Shape and susceptibility*: about 0.7 nT, top at 11 m, and the body now dips the
+   way the true dyke does.
+6. **Now try to prove yourself wrong.** Delete the body, add a **Dipping dyke**, and type its four
+   corners (distance, depth) in the table. Fit *Position and susceptibility* for each:
+   - dip 75° to the south-east: (97.4, 10), (102.6, 10), (118.7, 70), (113.5, 70) fits to about 0.8 nT;
+   - the same dip to the north-west: (97.4, 10), (102.6, 10), (86.5, 70), (81.3, 70) only to 2.8 nT.
+
+   So these data decide the direction of dip. They do *not* decide the thickness: this dyke, 5 m thick
+   with 0.034 SI, fits as well as the body of step 5, about twice as thick with 0.019 SI.
+7. **Save model** stores the model with the calculated anomaly and the misfit, as a dataset
+   marked as made from your profile.
+
+In the section: drag a corner to change a body, or its inside to move it; double-click an edge to
+add a corner; right-click a corner to remove it. The panel beside it takes exact numbers, and
+the body's extent to the **left and right** of the line. The ends are important: a short body modelled
+as endless comes out too shallow and too weak.
+
+You can also model one line of a survey directly (**Model a line**); readings taken at different heights
+are then used at their heights, if you give the elevation column.
+
+### A 3-D inversion of a grid
+
+![A layer of the 3-D model at 41–48 m depth: the dyke, the sphere, and the reversed block in blue](images/gui_model_slice.png)
+
+1. Remove the regional first, if there is one. Use a grid of the **total-field anomaly**, not of a
+   derivative or the analytic signal. Anomalies should not be cut off at the grid's edge.
+2. Select the anomaly grid and choose **Model → 3-D susceptibility inversion**. The main field is
+   filled in if an IGRF step is in the dataset's history. Give the **sensor height**: 2 m.
+3. Set the **data error** to what you believe the grid's errors are. Here 1 nT. If you leave it
+   empty it is estimated from the range of the data, which is 5.3 nT here: too much, and the model
+   is then blurred and too deep. If your survey has tie lines, measure it: grid with **Grid traverse
+   lines only**, then run **Interpret → Sample grid at survey points**. *On the tie lines (RMS)* is the
+   grid's error. When the misfit shows that the error was too large, the program says so and
+   suggests **Use a smaller data error**.
+4. With cell size 5 m, depth 80 m and the other settings left alone, it takes about two minutes.
+   **Stop** ends it.
+5. **Read the warnings.** Here they matter: *the anomaly's lows are 109 % of its highs; one body
+   magnetised along the main field gives about 15 %*. Some rock may be magnetised in another
+   direction. Also, the strongest cells lie at the model's base, under the survey's edge. The data
+   are fitted to their error, and the model is still wrong.
+6. Select the model. Because of that warning, **Allow reversed magnetisation** is among the suggested
+   steps: it opens the inversion again with **lowest susceptibility −1**. Run it (about half a minute). Three bodies appear:
+
+   | Body | Found | True |
+   |---|---|---|
+   | Sphere | 23 m deep, 1 m off on the map | centre at 18 m |
+   | Dyke | along its strike, broken beside the block; strongest near its base | 10–70 m deep, unbroken |
+   | Block | *negative* susceptibility, 44 m deep, 22 m off on the map | 12–35 m, magnetised against the field |
+
+7. Look at the result:
+   - **Map**: the depth slider steps through the layers. *Depth slice of a 3-D model* saves one as a
+     grid.
+   - **Profile**: two vertical sections through the strongest cell. For a section along a line of
+     your own, click **Profile** in the map toolbar and then two points.
+   - **3D**: the cells above a cut-off. The cut-off is your choice, and the shape you see depends on
+     it.
+   - the **misfit** grid: it should look like noise.
+8. Change the data error, depth and zero level and compare. Interpret what stays the same.
+9. **Export** (right-click the model): UBC-GIF mesh and model for other inversion programs, CSV with
+   one row per cell, or VTK for ParaView.
+
+To invert one anomaly of a large survey, zoom to it on the map, click **Cut out** in the map toolbar,
+and invert the window. Leave room on all sides: the field should return to its background level.
+For a real survey over a real orebody, with what came out right and wrong, see
+[Pea Ridge](../examples/usgs_pea_ridge/README.md).
+
+What you may take from it: *where* on the map magnetic rock lies, and its rough depth (too deep rather
+than too shallow in our tests). What you may not: the rock's susceptibility, its volume, or the faint
+deep parts.
+
+## 8. Map controls
 
 The map toolbar sits to the right of the tabs. On narrow windows the inactive tabs
 shrink to icons, and on very narrow ones the map tools move to a second row.
 
 - **Home / Pan / Zoom**: reset the view, drag the map, zoom to a rectangle.
-- **Colour scale**: each entry shows its colours. `viridis` is the default for
-  anomalies and `RdBu_r` for derivatives and residuals. Both are perceptually
-  uniform: equal steps in value look like equal steps in colour. The rainbows
-  (`magrainbow`, `turbo`) are kept for comparing with published aeromagnetic maps,
-  which mostly use them, but their brightness jumps around yellow and cyan, and
-  the eye reads those jumps as edges that are not in the data (Crameri et al.,
-  2020).
+- **Colour scale**: each entry shows its colours. The default is `magrainbow`,
+  the standard colours of published aeromagnetic maps: blue for lows, through
+  green and yellow, to red and magenta for highs. Derivatives and residuals,
+  which are centred on zero, open in the diverging `RdBu_r`. Choose another scale
+  and it becomes your default for data of that kind, also in the 3D tab and the
+  next time you start the program. The rainbow's brightness jumps around yellow
+  and cyan, and the eye can read those jumps as edges that are not in the data
+  (Crameri et al., 2020): to check whether an edge is real, look at it in a
+  perceptually uniform scale (`viridis`, `cividis`, `magma`), where equal steps
+  in value look like equal steps in colour.
 - **Display** menu:
   - colour stretch: histogram equalisation (default), linear, or symmetric about
     zero;
@@ -409,6 +539,9 @@ shrink to icons, and on very narrow ones the map tools move to a second row.
 - **Profile**: click A and B on a grid. The Profile tab then shows all ticked grids
   along A–B, and *Extract profile from grid* opens with the coordinates filled in,
   so you can save the profile as a dataset.
+- **Cut out** (the crop button): zoom to an area, then click it. *Cut out part of a
+  grid* opens with the edges of that area filled in. Use it to invert one anomaly of
+  a large survey.
 - **Compare** (for results computed from a grid): the input grid and the result
   side by side, with linked zoom. It shows exactly what a transform did.
 
@@ -420,7 +553,7 @@ shrink to icons, and on very narrow ones the map tools move to a second row.
 - Longitude/latitude datasets are drawn in degrees, with the 1/cos(latitude)
   aspect, before you project them.
 
-## 8. Things the software will refuse (by design)
+## 9. Things the software will refuse (by design)
 
 | Request | Why it is refused | What to do |
 |---|---|---|
@@ -430,4 +563,7 @@ shrink to icons, and on very narrow ones the map tools move to a second row.
 | Diurnal correction with one dataset in UTC and one naive | clocks may differ | declare both time zones on import |
 | Numeric time column without a stated meaning | seconds? hours? GPS time? | choose the time format explicitly |
 | IGRF outside 1900–2030 | outside the model's validity | — |
+| Inversion or profile model of an absolute total field, or of values that are not in nT (derivatives, analytic signal) | the main field would be modelled as rock; the formulas calculate an anomaly in nT | use the anomaly, before any enhancement |
+| A body above the sensor, or readings inside a body | the field inside a body is another formula | lower the body, or check the sensor height |
+| An inversion with too many cells | it would not fit in memory | larger cells, or a smaller part of the grid |
 | Removing an imported dataset | it references the raw file | remove derived datasets instead |

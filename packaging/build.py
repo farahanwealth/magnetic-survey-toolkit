@@ -4,7 +4,8 @@ Usage:  python packaging/build.py [--skip-selftest]
 
 Steps:
 1. PyInstaller builds dist/magsurvey/ from packaging/magsurvey.spec.
-2. The licence, the third-party licences and the read-me are added.
+2. The licence, the third-party licences, the read-me and the documentation
+   (docs/, for reading offline) are added.
 3. The self-test runs on the BUILT program (magsurvey.exe selftest), so a
    library the analysis missed is caught before anything is published.
 4. dist/magsurvey-<version>-windows-x64.zip is written, with its SHA-256 in a
@@ -45,6 +46,7 @@ def main() -> int:
     shutil.copy2(PKG / "README_FIRST.txt", app / "README_FIRST.txt")
     shutil.copytree(PKG / "licenses", app / "licenses", dirs_exist_ok=True)  # LGPL v3 and GPL v3 (Qt, PySide6)
     run([sys.executable, PKG / "collect_licenses.py", app / "THIRD_PARTY_LICENSES.txt"])
+    shutil.copytree(ROOT / "docs", app / "docs", dirs_exist_ok=True)  # the user guide, theory notes, validation
 
     if "--skip-selftest" not in sys.argv:
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
@@ -60,7 +62,7 @@ def main() -> int:
             if f.is_file():
                 z.write(f, Path(f"magsurvey-{__version__}") / f.relative_to(app))
     digest = hashlib.sha256(zpath.read_bytes()).hexdigest()
-    (DIST / f"{zpath.name}.sha256").write_text(f"{digest}  {zpath.name}\n")
+    (DIST / f"{zpath.name}.sha256").write_text(f"{digest}  {zpath.name}\n", newline="\n")
     size = sum(f.stat().st_size for f in app.rglob("*") if f.is_file())
     print(f"{zpath.name}: {zpath.stat().st_size / 1e6:.0f} MB zipped, {size / 1e6:.0f} MB unzipped; SHA-256 {digest}")
     return 0

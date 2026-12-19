@@ -62,6 +62,9 @@ class FieldKind(str, enum.Enum):
     #: Any mathematical transform of a field (derivative, tilt, analytic signal,
     #: continuation...). Its unit may differ from nT.
     DERIVED = "derived"
+    #: A property of the ground found by modelling or inversion (e.g. susceptibility).
+    #: One possible explanation of the data, not a measurement.
+    MODEL = "model"
     #: The user has not declared what the values are. Many operations refuse this.
     UNKNOWN = "unknown"
 
@@ -76,6 +79,7 @@ _FIELD_KIND_DESCRIPTIONS = {
     FieldKind.REGIONAL: "Regional (long-wavelength) component",
     FieldKind.RESIDUAL: "Residual (short-wavelength) component",
     FieldKind.DERIVED: "Derived quantity (mathematical transform of a field)",
+    FieldKind.MODEL: "Model of the ground (one possible explanation of the data, not a measurement)",
     FieldKind.UNKNOWN: "Unknown: the nature of these values has not been declared",
 }
 
@@ -575,4 +579,136 @@ class GridDataset:
         return out
 
 
-Dataset = SurveyDataset | GridDataset
+# ---------------------------------------------------------------------------
+# 3-D model of the ground
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class VolumeDataset:
+    """A property of the ground in rectangular cells, e.g. a susceptibility model.
+
+    ``values[k, i, j]``: layer k (0 = top), row i (0 = south), column j (0 = west).
+    (x0, y0) is the **centre** of the south-west cells, so a layer lies node for node on a
+    :class:`GridDataset` with the same x0, y0, dx and dy. ``depth_edges`` are the layers'
+    boundaries in depth below the datum (positive down), one more than there are layers.
+    """
+
+    values: np.ndarray
+    x0: float
+    y0: float
+    dx: float
+    dy: float
+    depth_edges: np.ndarray
+    meta: DatasetMeta
+    kind: ClassVar[str] = "volume"
+
+    def __post_init__(self) -> None:
+        arr = np.array(self.values, dtype=float, copy=True)
+        edges = np.array(self.depth_edges, dtype=float, copy=True)
+        if arr.ndim != 3 or min(arr.shape) < 1 or min(arr.shape[1:]) < 2:
+            raise ParameterError(f"Volume values must be layers of at least 2 x 2 cells, got shape {arr.shape}")
+        if edges.shape != (arr.shape[0] + 1,) or not (np.diff(edges) > 0).all():
+            raise ParameterError("A volume needs one more layer boundary than layers, with increasing depth.")
+        if not (self.dx > 0 and self.dy > 0):
+            raise ParameterError(f"Cell sizes must be positive, got dx={self.dx}, dy={self.dy}")
+        arr.flags.writeable = edges.flags.writeable = False
+        object.__setattr__(self, "values", arr)
+        object.__setattr__(self, "depth_edges", edges)
+        for name in ("x0", "y0", "dx", "dy"):
+            object.__setattr__(self, name, float(getattr(self, name)))
+
+    @property
+    def id(self) -> str:
+        return self.meta.id
+
+    @property
+    def name(self) -> str:
+        return self.meta.name
+
+    @property
+    def nz(self) -> int:
+        return self.values.shape[0]
+
+    @property
+    def ny(self) -> int:
+        return self.values.shape[1]
+
+    @property
+    def nx(self) -> int:
+        return self.values.shape[2]
+
+    @property
+    def x(self) -> np.ndarray:
+        return self.x0 + self.dx * np.arange(self.nx)
+
+    @property
+    def y(self) -> np.ndarray:
+        return self.y0 + self.dy * np.arange(self.ny)
+
+    @property
+    def layer_depths(self) -> np.ndarray:
+        """Depth of the middle of each layer."""
+        return 0.5 * (self.depth_edges[1:] + self.depth_edges[:-1])
+
+    @property
+    def extent(self) -> tuple[float, float, float, float]:
+        """(xmin, xmax, ymin, ymax) of the cells' outer faces."""
+        return (self.x0 - self.dx / 2, self.x0 + self.dx * (self.nx - 0.5),
+                self.y0 - self.dy / 2, self.y0 + self.dy * (self.ny - 0.5))
+
+    def layer_at(self, depth: float) -> int:
+        """The layer holding ``depth`` (the nearest one if it is outside the model)."""
+        return int(np.clip(np.searchsorted(self.depth_edges, depth, side="right") - 1, 0, self.nz - 1))
+
+    def strongest(self) -> tuple[int, int, int]:
+        """(layer, row, column) of the value farthest from zero."""
+        k, i, j = np.unravel_index(int(np.nanargmax(np.abs(self.values))), self.values.shape)
+        return int(k), int(i), int(j)
+
+    @property
+    def peak(self) -> float:
+        """The largest size of a value, whatever its sign."""
+        return float(np.nanmax(np.abs(self.values)))
+
+    def layer(self, k: int, *, name: str | None = None, provenance: Provenance | None = None) -> GridDataset:
+        """Layer ``k`` as a grid."""
+        top, bottom = self.depth_edges[k], self.depth_edges[k + 1]
+        text = f"depth {top:.4g}–{bottom:.4g}"
+        meta = replace(self.meta, id=new_id(), name=name or f"{self.name} | {text}",
+                       quantity=f"{self.meta.quantity}, {text}", provenance=provenance or self.meta.provenance)
+        return GridDataset(self.values[k], self.x0, self.y0, self.dx, self.dy, meta)
+
+    def section(self, x: Iterable[float], y: Iterable[float]) -> np.ndarray:
+        """Values (layer, point) of the cells under the points; NaN outside the model."""
+        j = np.floor((np.atleast_1d(np.asarray(x, float)) - self.x0) / self.dx + 0.5).astype(int)
+        i = np.floor((np.atleast_1d(np.asarray(y, float)) - self.y0) / self.dy + 0.5).astype(int)
+        ok = (i >= 0) & (i < self.ny) & (j >= 0) & (j < self.nx)
+        out = np.full((self.nz, ok.size), np.nan)
+        out[:, ok] = self.values[:, i[ok], j[ok]]
+        return out
+
+    def content_hash(self) -> str:
+        h = hashlib.sha256()
+        h.update(np.ascontiguousarray(self.values).tobytes())
+        h.update(np.array([self.x0, self.y0, self.dx, self.dy, *self.depth_edges]).tobytes())
+        return h.hexdigest()
+
+    def stats(self) -> dict[str, float]:
+        v = self.values[np.isfinite(self.values)]
+        if v.size == 0:
+            return {"valid_fraction": 0.0}
+        return {"min": float(v.min()), "max": float(v.max()), "mean": float(v.mean()), "std": float(v.std()),
+                "valid_fraction": float(v.size / self.values.size)}
+
+    def summary(self) -> dict[str, Any]:
+        out = {"name": self.name, "type": "volume", "shape": [self.nz, self.ny, self.nx],
+               "cell_size": [self.dx, self.dy], "extent": list(self.extent),
+               "depth_range": [float(self.depth_edges[0]), float(self.depth_edges[-1])],
+               "field_kind": self.meta.field_kind.value, "field_unit": self.meta.field_unit,
+               "quantity": self.meta.quantity, "crs": self.meta.crs, "synthetic": self.meta.is_synthetic}
+        out.update(self.stats())
+        return out
+
+
+Dataset = SurveyDataset | GridDataset | VolumeDataset

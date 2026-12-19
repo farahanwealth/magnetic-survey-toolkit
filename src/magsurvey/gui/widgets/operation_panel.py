@@ -24,7 +24,7 @@ from magsurvey.gui.widgets.common import ElidingButton, Note, button, clear_layo
 from magsurvey.gui.widgets.param_form import ParamForm
 from magsurvey.references import cite
 from magsurvey.workflow import (
-    ACTIONS, DIALOG_OPERATIONS, KEYWORDS, LEARN, STAGE_BY_KEY, STAGES, search_score, stage_of,
+    ACTIONS, DIALOG_OPERATIONS, EDITOR_OPERATIONS, KEYWORDS, LEARN, STAGE_BY_KEY, STAGES, search_score, stage_of,
 )
 
 DOCS = Path(__file__).resolve().parents[4] / "docs"
@@ -52,7 +52,7 @@ def input_tag(spec) -> str:
     kinds = [s.kind for s in spec.inputs]
     if not kinds:
         return "creates data"
-    names = {"grid": "grid", "survey": "points", "any": "any data"}
+    names = {"grid": "grid", "survey": "points", "any": "any data", "volume": "3-D model"}
     if len(kinds) == 2 and kinds == ["survey", "survey"]:
         return "points + base"
     return " + ".join(names.get(k, k) for k in kinds)
@@ -411,6 +411,9 @@ class OperationPanel(QFrame):
         if name in DIALOG_OPERATIONS:
             self.action_requested.emit(DIALOG_OPERATIONS[name])
             return
+        if name in EDITOR_OPERATIONS:  # drawn in its own view instead of typed into a form
+            self.action_requested.emit(EDITOR_OPERATIONS[name])
+            return
         spec = get_operation(name)
         same = self.spec is not None and self.spec.name == spec.name
         self.spec = spec
@@ -452,10 +455,10 @@ class OperationPanel(QFrame):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             cb.setMinimumContentsLength(16)
             for did, e in entries.items():
-                if slot.kind in ("any", e["kind"]):
+                if slot.kind == e["kind"] or (slot.kind == "any" and e["kind"] in ("survey", "grid")):
                     cb.addItem(dot_icon(t.kind_colors(e["field_kind"])[0]), e["name"], did)
                     cb.setItemData(cb.count() - 1, f"{e['name']}\n{th.KIND_LABELS.get(e['field_kind'])} "
-                                   f"{'grid' if e['kind'] == 'grid' else 'points'}", Qt.ToolTipRole)
+                                   f"{ {'grid': 'grid', 'volume': '3-D model'}.get(e['kind'], 'points') }", Qt.ToolTipRole)
             primary = slot is spec.inputs[0]
             want = (inputs or {}).get(slot.name)
             if not want:
@@ -473,7 +476,8 @@ class OperationPanel(QFrame):
             self.inputs_layout.addWidget(label(slot.label or slot.name.capitalize(), "cardtitle"))
             self.inputs_layout.addWidget(cb)
             if cb.count() == 0:
-                need = {"grid": "a grid", "survey": "a point (survey) dataset"}.get(slot.kind, "a dataset")
+                need = {"grid": "a grid", "survey": "a point (survey) dataset",
+                        "volume": "a 3-D model (run the 3-D susceptibility inversion first)"}.get(slot.kind, "a dataset")
                 self.inputs_layout.addWidget(label(f"No suitable dataset: this needs {need}.", "error", wrap=True))
             if cb.currentData() and not columns:
                 try:

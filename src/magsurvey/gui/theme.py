@@ -39,6 +39,7 @@ KIND_LABELS = {
     "total_field": "Total field",
     "anomaly": "Anomaly",
     "residual": "Residual",
+    "model": "Model",
     "regional": "Regional",
     "derived": "Derived",
     "unknown": "Unknown",
@@ -90,9 +91,9 @@ LIGHT = Theme(
     ok="#1A7F4B", ok_soft="#DFF3E7", warn="#A85A00", warn_soft="#FCEBD3", danger="#B3261E", danger_soft="#FBE3E1",
     selection_text="#0B3D42",
     kind_fg={"total_field": "#9A3412", "anomaly": "#0F6E66", "residual": "#6D28D9", "regional": "#1D4ED8",
-             "derived": "#B0185A", "unknown": "#4B5563"},
+             "derived": "#B0185A", "model": "#55660A", "unknown": "#4B5563"},
     kind_bg={"total_field": "#FFEAD5", "anomaly": "#D2F4EE", "residual": "#ECE7FE", "regional": "#DCE8FE",
-             "derived": "#FCE4F0", "unknown": "#E5E7EB"},
+             "derived": "#FCE4F0", "model": "#EDF3CF", "unknown": "#E5E7EB"},
 )
 
 DARK = Theme(
@@ -105,9 +106,9 @@ DARK = Theme(
     ok="#4CC98A", ok_soft="#14362A", warn="#F2B14C", warn_soft="#3A2C12", danger="#F2766B", danger_soft="#3D1A18",
     selection_text="#D8F6F7",
     kind_fg={"total_field": "#FDBA74", "anomaly": "#5EE0D0", "residual": "#C4B5FD", "regional": "#93C5FD",
-             "derived": "#F9A8D4", "unknown": "#CBD5E1"},
+             "derived": "#F9A8D4", "model": "#C5D86D", "unknown": "#CBD5E1"},
     kind_bg={"total_field": "#3A2414", "anomaly": "#0F302D", "residual": "#261D45", "regional": "#16244A",
-             "derived": "#3B1229", "unknown": "#232B36"},
+             "derived": "#3B1229", "model": "#2B3110", "unknown": "#232B36"},
 )
 
 THEMES = {"light": LIGHT, "dark": DARK}

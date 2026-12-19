@@ -1,5 +1,6 @@
-"""Profile viewer: survey lines (with QC flags and column comparison) and grid
-cross-sections (several grids stacked on a common distance axis)."""
+"""Profile viewer: survey lines (with QC flags and column comparison), grid
+cross-sections (several grids stacked on a common distance axis) and vertical
+sections through a 3-D model."""
 
 from __future__ import annotations
 
@@ -8,18 +9,21 @@ import numpy as np
 import pandas as pd
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QFrame, QHBoxLayout, QListWidget, QListWidgetItem, QSplitter, QVBoxLayout, QWidget,
 )
 
-from magsurvey.core.dataset import GridDataset, SurveyDataset
+from magsurvey.core.dataset import GridDataset, SurveyDataset, VolumeDataset
 from magsurvey.gui import theme as th
-from magsurvey.gui.widgets.common import label, refresh_icons, section, tool
+from magsurvey.gui.widgets.common import button, label, refresh_icons, section, tool
 from magsurvey.qc.lines import along_line_distance, line_groups
 
 
 class ProfileView(QWidget):
+    #: The user wants to model the profile drawn across a grid: grid id and end points.
+    model_requested = Signal(str, float, float, float, float)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.fig = Figure(figsize=(8, 4), constrained_layout=True)
@@ -59,6 +63,10 @@ class ProfileView(QWidget):
         top.addWidget(self.compare_label)
         top.addWidget(self.compare_combo)
         top.addStretch(1)
+        self.model_btn = button("Model this profile", icon="model")
+        self.model_btn.setToolTip("Extract this profile and draw bodies under it in the Section tab")
+        self.model_btn.clicked.connect(self._ask_model)
+        top.addWidget(self.model_btn)
         top.addWidget(home)
         top.addWidget(self.zoom_btn)
         top.addWidget(save)
@@ -95,6 +103,11 @@ class ProfileView(QWidget):
                   self.compare_combo):
             w.setVisible(survey)
         self.right.setVisible(mode == "grid")
+        self.model_btn.setVisible(mode == "grid")
+
+    def _ask_model(self) -> None:
+        if self._segment is not None and isinstance(self._ds, GridDataset):
+            self.model_requested.emit(self._ds.id, *map(float, self._segment))
 
     def _step_line(self, d: int) -> None:
         i = self.line_combo.currentIndex() + d
@@ -135,6 +148,40 @@ class ProfileView(QWidget):
         self._empty_text = text
         self.redraw()
 
+    def showEvent(self, ev):  # noqa: N802
+        super().showEvent(ev)
+        if isinstance(self._ds, VolumeDataset):
+            self.redraw()  # the colour scale may have been changed on the map
+
+    # -- sections through a 3-D model ----------------------------------------------
+    def show_volume(self, vol: VolumeDataset, segment: tuple | None = None) -> None:
+        """The section along ``segment`` (x1, y1, x2, y2), or the two through the strongest cell."""
+        self._ds, self._segment, self._project = vol, segment, None
+        self._mode("empty")
+        self.redraw()
+
+    def _draw_volume(self, t) -> None:
+        from magsurvey.gui.widgets.map_view import MapView
+        from magsurvey.viz.volumes import plot_volume_section, value_label
+
+        vol = self._ds
+        cmap = MapView.default_cmap(vol)  # the colours of the map
+        west, east, south, north = vol.extent
+        _, i, j = vol.strongest()
+        x, y = float(vol.x[j]), float(vol.y[i])
+        if self._segment is not None:
+            views = [(self._segment, ("A", "B"), "Section along the profile drawn on the map")]
+        else:
+            views = [((west, y, east, y), ("W", "E"), f"West–east through the strongest cell (N {y:,.0f})"),
+                     ((x, south, x, north), ("S", "N"), f"South–north through the strongest cell (E {x:,.0f})")]
+        axes = self.fig.subplots(len(views), 1, squeeze=False)[:, 0]
+        m = None
+        for ax, (seg, names, title) in zip(axes, views):
+            m = plot_volume_section(ax, vol, *seg, labels=names, cmap=cmap)
+            ax.set_title(title, pad=14)
+        cb = self.fig.colorbar(m, ax=list(axes), shrink=0.85, label=value_label(vol))
+        cb.outline.set_edgecolor(t.border_strong)
+
     # -- grid cross-sections -----------------------------------------------------
     def show_grid_profile(self, project, grid: GridDataset, x1, y1, x2, y2) -> None:
         self._project, self._ds = project, grid
@@ -164,6 +211,9 @@ class ProfileView(QWidget):
         self.canvas.draw_idle()
 
     def _draw(self, t) -> None:
+        if isinstance(self._ds, VolumeDataset):
+            self._draw_volume(t)
+            return
         if self._segment is not None and self._project is not None:
             x1, y1, x2, y2 = self._segment
             n = 400

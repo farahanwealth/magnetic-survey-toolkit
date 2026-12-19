@@ -37,7 +37,7 @@ from magsurvey.core.dataset import (
 )
 from magsurvey.core.errors import ImportFormatError, MetadataError, ParameterError
 from magsurvey.core.units import field_unit_factor, normalise_unit_name
-from magsurvey.io import aseg_gdf
+from magsurvey.io import aseg_gdf, geosoft_gdb
 from magsurvey.io import crs as crsmod
 from magsurvey.io.sniff import COMMENT_PREFIXES, LINE_TAG_RE, decode_bytes, sniff_text
 
@@ -46,8 +46,9 @@ SUSPECT_SENTINELS = (-9999.0, -99999.0, 99999.0, 9999.0, -999.0, 1e30, -1e30, 1e
                      -9999.99, 99999.99, -99999.99)
 NUMERIC_ROLES = ("x", "y", "lon", "lat", "field", "elevation")
 TIME_KINDS = ("auto", "datetime", "time_of_day", "seconds_of_day", "decimal_hours", "none")
-#: File layouts the importer reads. "auto" picks ASEG-GDF2 when a .dat/.dfn pair exists.
-FORMATS = ("auto", "delimited", "aseg_gdf2")
+#: File layouts the importer reads. "auto" picks ASEG-GDF2 when a .dat/.dfn pair exists and
+#: the Geosoft reader when the file starts as a Geosoft database does.
+FORMATS = ("auto", "delimited", "aseg_gdf2", "geosoft_gdb")
 
 
 @dataclass
@@ -73,7 +74,7 @@ class ImportSpec:
     name: str | None = None
     survey: dict[str, Any] = field(default_factory=dict)
     description: str = ""
-    format: str = "auto"  # auto | delimited | aseg_gdf2
+    format: str = "auto"  # auto | delimited | aseg_gdf2 | geosoft_gdb
     #: Columns to import (None = all). Columns given a role, and the date column,
     #: are always imported. For ASEG-GDF2 the others are not even read, which
     #: saves time and memory on large files.
@@ -116,6 +117,8 @@ class ImportReport:
     sampled: bool = False
     bytes_read: int | None = None
     file_bytes: int | None = None
+    #: Records in the whole file, when its header gives it (Geosoft databases) and only part was read.
+    total_records: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -341,11 +344,17 @@ def count_duplicate_rows(df: pd.DataFrame, key: list[str] | None = None) -> int:
     return int(df.loc[candidates].duplicated().sum())
 
 
-def repeated_extreme(values: np.ndarray, min_fraction: float = 0.005) -> tuple[float, int] | None:
+def repeated_extreme(values: np.ndarray, min_fraction: float = 0.005,
+                     isolated: bool = False) -> tuple[float, int] | None:
     """A value that repeats far more often than any other AND sits at the column's
     minimum or maximum — the signature of a no-data marker or clipping (e.g. 500.000
     in thousands of records of an otherwise continuous anomaly). Returns
-    (value, count) or None. Columns with few distinct values (codes) are ignored."""
+    (value, count) or None. Columns with few distinct values (codes) are ignored.
+
+    ``isolated``: report the value only if a gap of at least 10 % of the other
+    values' range separates it from them. Used for coordinates, where a no-data
+    marker lies far outside the survey, while a straight survey line at the edge of
+    the area repeats its coordinate legitimately."""
     v = np.asarray(values, float)
     v = v[np.isfinite(v)]
     if v.size < 50:
@@ -360,17 +369,97 @@ def repeated_extreme(values: np.ndarray, min_fraction: float = 0.005) -> tuple[f
     top, n_top = float(uniq[k]), int(counts[k])
     typical = float(np.median(counts))
     if n_top >= max(10, min_fraction * v.size) and n_top >= 20 * typical and top in (uniq[0], uniq[-1]):
+        if isolated:
+            rest = uniq[1:] if top == uniq[0] else uniq[:-1]
+            gap = rest[0] - top if top == uniq[0] else top - rest[-1]
+            if gap < 0.1 * (rest[-1] - rest[0]):
+                return None
         return top, n_top
     return None
 
 
 def resolve_format(fmt: str, path: str | Path) -> str:
-    """``auto`` -> ``aseg_gdf2`` when a matching ``.dfn``/``.dat`` pair exists, else ``delimited``."""
+    """``auto`` -> ``geosoft_gdb`` for a Geosoft database, ``aseg_gdf2`` when a matching
+    ``.dfn``/``.dat`` pair exists, else ``delimited``."""
     if fmt not in FORMATS:
         raise ParameterError(f"Unknown file format {fmt!r}; use one of {FORMATS}")
     if fmt == "auto":
+        if geosoft_gdb.is_geosoft_gdb(path):
+            return "geosoft_gdb"
         return "aseg_gdf2" if aseg_gdf.is_aseg_gdf(path) else "delimited"
     return fmt
+
+
+def _tokenise_gdb(path: Path, spec: ImportSpec, progress=None, max_bytes: int | None = None):
+    """Read a Geosoft database: one column per channel, all lines one after the other.
+
+    Values are stored as numbers, so nothing is converted from text. Returns the same
+    items as :func:`_tokenise_gdf`.
+    """
+    roles = {r: c for r, c in (spec.roles or {}).items() if c}
+    with geosoft_gdb.GeosoftDatabase(path) as db:
+        names = db.column_names(aseg_gdf.MAX_ARRAY_COLUMNS)
+        rename: dict[str, str] = {}
+        if spec.column_names:
+            if len(spec.column_names) != len(names):
+                raise ParameterError(f"column_names has {len(spec.column_names)} names; the database has {len(names)} "
+                                     f"channels: {names}")
+            rename = dict(zip(names, spec.column_names))
+        back = {v: k for k, v in rename.items()}
+        wanted = None
+        if spec.columns is not None:
+            needed = set(spec.columns) | set(roles.values()) | ({spec.date_column} if spec.date_column else set())
+            wanted = [c for c in names if rename.get(c, c) in needed]
+        anchor = [back.get(roles[r], roles[r]) for r in ("x", "y", "lon", "lat") if r in roles]
+        if not anchor:  # no positions chosen yet (a preview): the database says which channels they are
+            anchor = [c for cs in db.coordinate_systems() for c in (cs.x, cs.y)]
+        # a quick check reads whole lines up to about max_bytes of 8-byte values
+        n_cols = max(1, len(names if wanted is None else wanted))
+        limit = None if max_bytes is None else max(1000, max_bytes // (8 * n_cols))
+        t = db.table(wanted, max_rows=limit, max_array=aseg_gdf.MAX_ARRAY_COLUMNS, anchor=anchor, progress=progress)
+        systems = db.coordinate_systems()
+        n_channels, compression = len(db.channels), {0: "none", 1: "speed", 2: "size"}.get(db.compression, "?")
+    report = ImportReport(path=str(path), sha256="" if t.sampled else sha256_file(path), encoding="binary",
+                          delimiter="geosoft", header_line=None)
+    size = path.stat().st_size
+    report.sampled, report.file_bytes = t.sampled, size
+    report.bytes_read = int(size * len(t.frame) / t.total_rows) if t.total_rows else size
+    report.total_records = t.total_rows
+    report.n_lines_total = t.total_rows
+    report.notes.append(f"Geosoft database: {n_channels} channels, {t.n_lines} line(s) read, {t.total_rows:,} records "
+                        f"(compression: {compression}).")
+    report.notes.extend(t.notes)
+    report.warnings.extend(t.warnings)
+    hint = gdb_crs_hint(systems, roles.get("x"), roles.get("y"))
+    report.notes.append(hint["message"])
+    df, info = t.frame, t.column_info
+    if rename:
+        df = df.rename(columns=rename)
+        info = {rename.get(k, k): v for k, v in info.items()}
+    converted = {rename.get(c, c): (n, None) for c, n in t.missing.items()}
+    roles_new = {"line": t.line_column, "line_type": t.type_column}
+    extra = {"format": "Geosoft GDB", "gdb_columns": info, "gdb_crs_hint": hint, "gdb_roles": roles_new}
+    return df, df["_source_line"].to_numpy(np.int64), report, extra, converted
+
+
+def gdb_crs_hint(systems, x: str | None, y: str | None) -> dict[str, Any]:
+    """What a Geosoft database says about the coordinate system of the chosen x/y channels."""
+    if not systems:
+        return {"epsg": None, "epsg_name": None, "name": None,
+                "message": "The database stores no coordinate system. Declare it from the survey documentation."}
+    pick = next((s for s in systems if x and y and (s.x, s.y) == (x, y)), None)
+    if pick is None and (x or y):
+        listed = "; ".join(f"{s.x}/{s.y}: {s.name}" for s in systems)
+        return {"epsg": None, "epsg_name": None, "name": None,
+                "message": f"The database stores no coordinate system for the chosen x/y ({x}, {y}). It has: {listed}."}
+    pick = pick or next((s for s in systems if " / " in s.name), systems[0])
+    if pick.epsg:
+        msg = (f"The database gives the coordinate system of {pick.x}/{pick.y} as '{pick.name}' ({pick.epsg}). It is "
+               "suggested, not applied: confirm it before importing.")
+    else:
+        msg = (f"The database gives the coordinate system of {pick.x}/{pick.y} as '{pick.name}' (datum '{pick.datum}'). "
+               "It has no exact EPSG name match; declare the matching CRS yourself.")
+    return {"epsg": pick.epsg, "epsg_name": pick.epsg_name, "name": pick.name, "x": pick.x, "y": pick.y, "message": msg}
 
 
 def _tokenise_gdf(path: Path, spec: ImportSpec, progress=None, max_bytes: int | None = None):
@@ -544,7 +633,7 @@ def _tokenise_delimited(path: Path, spec: ImportSpec,
 
 def read_table(spec: ImportSpec | dict[str, Any], progress=None,
                max_bytes: int | None = None) -> tuple[SurveyDataset, ImportReport]:
-    """Import a survey file (delimited text or ASEG-GDF2) according to ``spec``.
+    """Import a survey file (delimited text, ASEG-GDF2 or a Geosoft database) according to ``spec``.
 
     ``progress(fraction, message)``, if given, is called while a large ASEG-GDF2
     file is read and before the checks that follow. ``max_bytes`` reads only
@@ -562,6 +651,9 @@ def read_table(spec: ImportSpec | dict[str, Any], progress=None,
     if fmt == "aseg_gdf2":
         reading = (lambda f, m: progress(0.85 * f, m)) if progress else None
         df, line_numbers, report, gdf_extra, converted = _tokenise_gdf(path, spec, reading, max_bytes)
+    elif fmt == "geosoft_gdb":
+        reading = (lambda f, m: progress(0.85 * f, m)) if progress else None
+        df, line_numbers, report, gdf_extra, converted = _tokenise_gdb(path, spec, reading, max_bytes)
     else:
         df, line_numbers, report = _tokenise_delimited(path, spec, max_bytes)
     if report.sampled:
@@ -577,6 +669,8 @@ def read_table(spec: ImportSpec | dict[str, Any], progress=None,
 
     # ---- roles ----------------------------------------------------------------
     roles_d = dict(spec.roles or {})
+    for role, col in gdf_extra.pop("gdb_roles", {}).items():  # lines come from the database's line table
+        roles_d.setdefault(role, col)
     if report.n_line_tags and "line" not in roles_d:
         roles_d["line"] = "line" if "line" in df.columns and "line_tag" not in df.columns else "line_tag"
         roles_d.setdefault("line_type", "line_type")
@@ -584,7 +678,7 @@ def read_table(spec: ImportSpec | dict[str, Any], progress=None,
     for role, col in roles_d.items():
         if col is not None and col not in df.columns:
             raise ParameterError(f"Column '{col}' mapped to role '{role}' is not in the file: {columns}")
-    if spec.columns is not None and fmt != "aseg_gdf2":  # (ASEG-GDF2 columns were chosen while reading)
+    if spec.columns is not None and fmt == "delimited":  # (otherwise the columns were chosen while reading)
         keep = set(spec.columns) | {c for c in roles_d.values() if c} | {spec.date_column, "_source_line"}
         unknown = sorted(set(spec.columns) - set(df.columns))
         if unknown:
@@ -631,7 +725,8 @@ def read_table(spec: ImportSpec | dict[str, Any], progress=None,
                     n = int(np.sum(vals == sv))
                     if n:
                         sentinels[repr(sv)] = n
-            rep_ext = repeated_extreme(vals)
+            coord = col in {roles_d.get(r) for r in ("x", "y", "lon", "lat")}
+            rep_ext = repeated_extreme(vals, isolated=coord)
             if rep_ext and repr(rep_ext[0]) not in sentinels:
                 sentinels[repr(rep_ext[0])] = rep_ext[1]
             if sentinels:
@@ -654,7 +749,7 @@ def read_table(spec: ImportSpec | dict[str, Any], progress=None,
                                 f"(x{factor:g}) into new column '{new}'.")
     else:
         report.warnings.append("No magnetic field column mapped.")
-    if gdf_extra and field_col:
+    if fmt == "aseg_gdf2" and field_col:
         dfn_unit = (gdf_extra["gdf_columns"].get(field_col) or {}).get("unit")
         if dfn_unit:
             key = normalise_unit_name(dfn_unit)

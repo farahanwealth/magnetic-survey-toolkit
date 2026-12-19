@@ -22,8 +22,9 @@ from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 
 from magsurvey._version import __version__
-from magsurvey.core.dataset import GridDataset, utc_now_iso
+from magsurvey.core.dataset import GridDataset, VolumeDataset, utc_now_iso
 from magsurvey.core.operations import get_operation
+from magsurvey.project.survey import survey_rows
 from magsurvey.io.crs import crs_name
 from magsurvey.references import cite
 
@@ -46,15 +47,23 @@ def _fig_to_png_b64(fig: Figure) -> str:
 
 
 def _figures_for(project, dataset_ids):
-    from magsurvey.viz.maps import MapStyle, grid_figure, survey_figure
+    from magsurvey.viz.maps import DEFAULT_CMAP, DEFAULT_SIGNED_CMAP, MapStyle, grid_figure, survey_figure
 
     out = []
     for did in dataset_ids:
         ds = project.get(did)
         if isinstance(ds, GridDataset):
             sym = ds.meta.field_kind.value in ("derived", "residual")
-            style = MapStyle(cmap="RdBu_r" if sym else "viridis", stretch="histeq", shade=not sym, graticule=bool(ds.meta.crs))
+            style = MapStyle(cmap=DEFAULT_SIGNED_CMAP if sym else DEFAULT_CMAP, stretch="histeq", shade=not sym, graticule=bool(ds.meta.crs))
             fig = grid_figure(ds, style, figsize=(6.5, 5.5))
+        elif isinstance(ds, VolumeDataset):
+            from magsurvey.viz.volumes import volume_figure
+
+            fig = volume_figure(ds, figsize=(6.5, 7.0))
+        elif "section_model" in ds.meta.extra:
+            from magsurvey.viz.sections import section_figure
+
+            fig = section_figure(ds, figsize=(6.5, 5.5))
         else:
             if not (ds.has("x") and ds.has("y")):
                 continue
@@ -69,9 +78,10 @@ def collect(project, dataset_ids: list[str] | None = None, max_figures: int = 12
     history = project.history
     names = {i: e["name"] for i, e in entries.items()}
     if dataset_ids is None:
-        grids = [i for i, e in entries.items() if e["kind"] == "grid"]
         imports = [i for i, e in entries.items() if e["role"] == "import"]
-        dataset_ids = (imports + grids)[:max_figures]
+        made = [i for i, e in entries.items() if i not in imports and (
+            e["kind"] in ("grid", "volume") or "section_model" in project.get(i).meta.extra)]
+        dataset_ids = (imports + made)[:max_figures]
     refs, warnings, qc = set(), [], []
     steps = []
     for n, s in enumerate(history, 1):
@@ -108,6 +118,7 @@ def collect(project, dataset_ids: list[str] | None = None, max_figures: int = 12
         datasets.append({"name": e["name"], "kind": e["kind"], "field_kind": ds.meta.field_kind.value,
                          "quantity": ds.meta.quantity, "unit": ds.meta.field_unit, "crs": crs_name(ds.meta.crs),
                          "size": (f"{ds.ny} x {ds.nx} nodes, cell {ds.dx:g}" if e["kind"] == "grid"
+                                  else f"{ds.nz} x {ds.ny} x {ds.nx} cells, cell {ds.dx:g}" if e["kind"] == "volume"
                                   else f"{ds.n_records} records"),
                          "corrections": ", ".join(ds.meta.corrections) or "none",
                          "synthetic": ds.meta.is_synthetic, "role": e["role"]})
@@ -132,8 +143,7 @@ figcaption{font-size:.85em;color:#555} code{font-size:.85em;background:#f4f4f4;p
 def _kv_table(d: dict) -> str:
     if not d:
         return "<p><em>None recorded.</em></p>"
-    rows = "".join(f"<tr><th>{html.escape(str(k))}</th><td>{html.escape(json.dumps(v, default=str) if isinstance(v, (dict, list)) else str(v))}</td></tr>"
-                   for k, v in d.items())
+    rows = "".join(f"<tr><th>{html.escape(str(k))}</th><td>{html.escape(_plain(v))}</td></tr>" for k, v in d.items())
     return f"<table>{rows}</table>"
 
 
@@ -150,7 +160,7 @@ def render_html(project, dataset_ids=None) -> str:
                      "They are not observations.</p>")
     if c["description"]:
         parts.append(f"<p>{e(c['description'])}</p>")
-    parts.append("<h2>1. Survey details</h2>" + _kv_table(c["survey"]))
+    parts.append("<h2>1. Survey details</h2>" + _kv_table(dict(survey_rows(c["survey"]))))
     parts.append("<h3>Raw files (preserved, hashed)</h3><table><tr><th>File</th><th>SHA-256</th><th>Bytes</th></tr>")
     for rel, info in c["raw_files"].items():
         parts.append(f"<tr><td>{e(rel)}</td><td><code>{e(info['sha256'])}</code></td><td>{info.get('bytes', '')}</td></tr>")
@@ -222,6 +232,25 @@ def _text_pages(lines: list[str], title: str):
         yield fig
 
 
+def _plain(v) -> str:
+    """A parameter or QC value as a reader would write it (not JSON)."""
+    if v is None or v == "" or v == [] or v == {}:
+        return "-"
+    if isinstance(v, bool):
+        return "yes" if v else "no"
+    if isinstance(v, float):
+        return f"{v:.6g}"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{k}: {_plain(x)}" for k, x in v.items()) + "}"
+    if isinstance(v, (list, tuple)):
+        return ", ".join(_plain(x) for x in v)
+    return str(v)
+
+
+def _pairs(d: dict | None) -> str:
+    return "; ".join(f"{k} = {_plain(v)}" for k, v in (d or {}).items()) or "-"
+
+
 def write_pdf_report(project, path: str | Path | None = None, dataset_ids=None) -> Path:
     """PDF report: text pages (metadata, steps, QC, limitations) + figure pages."""
     c = collect(project, dataset_ids)
@@ -231,7 +260,8 @@ def write_pdf_report(project, path: str | Path | None = None, dataset_ids=None) 
         L += ["*** This project contains SYNTHETIC datasets (forward models, not observations). ***", ""]
     if c["description"]:
         L += [c["description"], ""]
-    L += ["1. SURVEY DETAILS"] + [f"  {k}: {v}" for k, v in c["survey"].items()] + [""]
+    L += ["1. SURVEY DETAILS"] + ([f"  {k}: {v}" for k, v in survey_rows(c["survey"])]
+                                  or ["  Not recorded (Project > Survey details in the interface)."]) + [""]
     L += ["RAW FILES (SHA-256)"] + [f"  {k}: {v['sha256']}" for k, v in c["raw_files"].items()] + [""]
     L += ["2. DATASETS"] + [f"  {d['name']}{' (SYNTHETIC)' if d['synthetic'] else ''} | {d['kind']} | {d['field_kind']}: "
                            f"{d['quantity']} [{d['unit']}] | {d['crs']} | {d['size']} | corrections: {d['corrections']}"
@@ -240,11 +270,12 @@ def write_pdf_report(project, path: str | Path | None = None, dataset_ids=None) 
     for s in c["steps"]:
         L.append(f"  Step {s['n']}: {s['title']} ({s['operation']}) {s['time']}")
         L.append(f"    inputs: {', '.join(s['inputs']) or '-'}; outputs: {', '.join(s['outputs']) or '-'}")
-        L.append("    parameters: " + json.dumps(s["params"], default=str))
+        L.append("    parameters: " + _pairs(s["params"]))
         L += [f"    WARNING: {w}" for w in s["warnings"]]
     L += ["", "4. DATA QUALITY"]
     for q in c["qc"]:
-        L.append(f"  {q['dataset']}: " + json.dumps(q.get("import") or q.get("flags"), default=str))
+        L.append(f"  {q['dataset']}: " + _pairs(q.get("import") or q.get("flags")))
+    L += ["", "5. FIGURES", "  One map per dataset, on the pages after the text."]
     L += ["", "6. INTERPRETATION NOTES (interpreter's own text)", "  " + (c["notes"] or "No notes recorded."), "",
           "7. KNOWN LIMITATIONS"] + [f"  - {s}" for s in STANDARD_LIMITATIONS] + [""]
     L += ["8. METHODS REFERENCES"] + [f"  [{i}] {cite(k)}" for i, k in enumerate(c["references"], 1)]

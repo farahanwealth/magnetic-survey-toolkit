@@ -86,6 +86,31 @@ def _warn_fft(diag: dict, ctx) -> None:
                  "of gaps and edges are less reliable (gaps are masked again in the output).")
 
 
+def _warn_scale(grid: GridDataset, ctx, *, height: float | None = None, wavelength: float | None = None,
+                what: str = "cut-off wavelength") -> None:
+    """Warn when a continuation height or filter wavelength is outside what the grid
+    can resolve: the result would then reflect the removed trend and the edge
+    padding (or nothing would change) rather than the data."""
+    import math
+
+    side = min(grid.nx * grid.dx, grid.ny * grid.dy)
+    u = _len_unit(grid.meta)
+    if height is not None and height > side / 2:
+        f = math.exp(-2 * math.pi * height / side)
+        ctx.warn(f"The continuation height ({height:g} {u}) is more than half the grid's shorter side ({side:.4g} {u}): "
+                 f"even the longest wavelength the grid holds is reduced to {f:.1%} (factor exp(-2πh/λ)), so the "
+                 "result is mostly the removed trend and the edge padding. Use a lower height or a wider grid.")
+    if wavelength is not None:
+        if wavelength > side:
+            ctx.warn(f"The {what} ({wavelength:g} {u}) is longer than the grid's shorter side ({side:.4g} {u}). The grid "
+                     "holds no full wavelength that long, so the filter acts on the removed trend and the edge padding "
+                     "rather than on the data.")
+        elif wavelength < 2 * max(grid.dx, grid.dy):
+            ctx.warn(f"The {what} ({wavelength:g} {u}) is shorter than two grid cells "
+                     f"({2 * max(grid.dx, grid.dy):g} {u}), the shortest wavelength the grid can hold: the filter "
+                     "changes almost nothing.")
+
+
 def _grid_out(grid: GridDataset, values, ctx, *, suffix: str, quantity: str, unit: str,
               kind: FieldKind = FieldKind.DERIVED, extra: dict | None = None) -> GridDataset:
     return grid.derive(
@@ -111,11 +136,12 @@ def _points_dataset(df: pd.DataFrame, parent, ctx, *, name: str, field_col: str,
 
 
 @operation(
-    "io.import_table", title="Import table (CSV/TXT/XYZ)", category="Data",
+    "io.import_table", title="Import table (CSV/TXT/XYZ/GDB)", category="Data",
     params=(Param("spec", "text", None, label="Import specification (JSON)",
                   help="Serialized ImportSpec: path, delimiter, header, column roles, CRS, units, field kind, time."),),
     description="""
-Reads a delimited text file into a survey dataset. The raw file is not modified;
+Reads a delimited text file, an ASEG-GDF2 file set or a Geosoft database into a
+survey dataset. The raw file is not modified;
 its SHA-256 hash, malformed records, missing/non-numeric values, possible no-data
 sentinels and duplicate records are reported. Unit/time conversions create new
 columns. Nothing about CRS, units, time zone or the nature of the values is
@@ -140,14 +166,15 @@ def _import_table(*, ctx, spec):
 
 
 @operation(
-    "io.import_grid", title="Import grid (GeoTIFF/ASCII)", category="Data",
+    "io.import_grid", title="Import grid (GeoTIFF, ASCII, Surfer, Geosoft)", category="Data",
     params=(
-        Param("path", "str", None, help="GeoTIFF (.tif), ESRI ASCII (.asc) or Surfer ASCII (.grd) grid."),
+        Param("path", "str", None, help="GeoTIFF (.tif), ESRI ASCII (.asc), Surfer (.grd: ASCII, 6 or 7 binary) or Geosoft (.grd) grid."),
         Param("field_kind", "choice", "unknown", choices=FIELD_KINDS, help="What the grid values represent."),
         Param("unit", "str", "nT", help="Unit of the grid values."),
     ),
-    description="Reads a single-band raster grid through GDAL (rasterio). Toolkit metadata is restored from "
-                "GeoTIFF tags when present.",
+    description="Reads a single-band raster grid through GDAL (rasterio), or a Geosoft version-2 grid directly. Toolkit "
+                "metadata is restored from GeoTIFF tags when present; a Geosoft grid's coordinate system is read from the "
+                ".grd.gi or .grd.xml file beside it.",
 )
 def _import_grid(*, ctx, path, field_kind, unit):
     from magsurvey.io.grids import read_raster
@@ -871,13 +898,13 @@ def tie_mask(values, tie_values: str = "tie") -> np.ndarray:
     return hit
 
 
-def _no_tie_message(values, tie_values: str) -> str:
+def _no_tie_message(values, tie_values: str, otherwise: str = "identify the ties by direction") -> str:
     seen = pd.Series(values).dropna().unique()
     shown = ", ".join(f"{v:g}" if isinstance(v, (int, float, np.number)) else str(v) for v in sorted(seen, key=str)[:10])
     more = f" and {len(seen) - 10} more" if len(seen) > 10 else ""
     return (f"the line-type column holds {shown}{more}, and none of them is a tie value ('{tie_values}'). Set "
-            "'Tie-line values' to the code the survey documentation gives for tie lines, or identify the ties by "
-            "direction.")
+            "'Tie-line values' to the code the survey documentation gives for tie lines, or "
+            f"{otherwise}.")
 
 
 @operation(
@@ -1000,6 +1027,20 @@ def _microlevel(*, ctx, grid, line_azimuth, line_spacing, across_factor, along_w
 # =============================================================================
 
 
+def _ties_by_direction(x, y, lines, ok) -> tuple[np.ndarray, str]:
+    """Records on lines that run across the main line direction, for a survey without
+    a line-type column, and which lines those are in words ("" = none), because it is a guess."""
+    from magsurvey.qc.lines import classify_lines
+
+    lines = np.asarray(lines)
+    types = classify_lines(x[ok], y[ok], lines[ok])
+    ties = [k for k, t in types.items() if t == "tie"]
+    if not ties:
+        return np.zeros(len(lines), dtype=bool), ""
+    names = ", ".join(str(k) for k in ties[:6]) + (f" and {len(ties) - 6} more" if len(ties) > 6 else "")
+    return pd.Series(lines).isin(ties).to_numpy(), f"{len(ties)} of {len(types)} lines run across the others ({names})"
+
+
 def _gridding_inputs(ctx, survey, cell_size, margin, exclude_tie_lines, tie_values):
     """What every gridding method needs: the usable records (mask ``ok``), the grid
     specification and the reason for its cell size. Leaves out tie lines if asked,
@@ -1013,13 +1054,21 @@ def _gridding_inputs(ctx, survey, cell_size, margin, exclude_tie_lines, tie_valu
     ok = np.isfinite(x) & np.isfinite(y) & np.isfinite(v)
     n_tie = None
     if exclude_tie_lines:
-        if not survey.has("line_type"):
-            raise MetadataError("Leaving out the tie lines needs the line-type column mapped.")
-        is_tie = tie_mask(survey.column("line_type"), tie_values)
+        if survey.has("line_type"):
+            is_tie = tie_mask(survey.column("line_type"), tie_values)
+            if not (ok & is_tie).any():
+                ctx.warn("No tie-line records found, so nothing was left out: "
+                         + _no_tie_message(survey.column("line_type"), tie_values, "import the file without that "
+                                           "column, so that the ties are recognised by direction"))
+        elif survey.has("line"):
+            is_tie, which = _ties_by_direction(x, y, survey.line_ids(), ok)
+            ctx.warn(f"No line-type column is mapped, so tie lines were recognised by direction: {which} and were left "
+                     "out. Check them on the survey map." if which else "No line runs across the main line direction, so "
+                     "no tie lines were found and nothing was left out.")
+        else:
+            raise MetadataError("Leaving out the tie lines needs the line names or the line-type column mapped. "
+                                "'Identify survey lines from track' can make them.")
         n_tie = int((ok & is_tie).sum())
-        if n_tie == 0:
-            ctx.warn(f"No tie-line records found, so nothing was left out: "
-                     f"{_no_tie_message(survey.column('line_type'), tie_values)}")
         ok &= ~is_tie
     if ok.sum() < 3:
         raise PreconditionError("Fewer than three valid observations.")
@@ -1056,7 +1105,7 @@ def _gridding_inputs(ctx, survey, cell_size, margin, exclude_tie_lines, tie_valu
         Param("idw_neighbours", "int", 12, minimum=1, maximum=200, advanced=True),
         Param("exclude_tie_lines", "bool", False, label="Grid traverse lines only",
               help="Leave the tie lines out. They serve the levelling, and a level error left on a tie shows as "
-                   "a streak along it. Needs the line-type column."),
+                   "a streak along it. Without a line-type column, the ties are recognised by direction."),
         Param("tie_values", "str", "tie", label="Tie-line values", advanced=True,
               help="With 'Grid traverse lines only': values of the line-type column that mark tie lines, "
                    "comma-separated ('tie', or the survey's code, e.g. 4)."),
@@ -1108,7 +1157,7 @@ def _tie_params():
     return (
         Param("exclude_tie_lines", "bool", False, label="Grid traverse lines only",
               help="Leave the tie lines out. They serve the levelling, and a level error left on a tie shows as "
-                   "a streak along it. Needs the line-type column."),
+                   "a streak along it. Without a line-type column, the ties are recognised by direction."),
         Param("tie_values", "str", "tie", label="Tie-line values", advanced=True,
               help="With 'Grid traverse lines only': values of the line-type column that mark tie lines, "
                    "comma-separated ('tie', or the survey's code, e.g. 4)."),
@@ -1358,6 +1407,48 @@ def _grid_lattice(*, ctx, survey, tolerance):
     return OperationOutput([GridDataset(g, lat["x0"], lat["y0"], lat["dx"], lat["dy"], meta)], report=info)
 
 
+@operation(
+    "gridding.window", title="Cut out part of a grid", category="Gridding",
+    inputs=(GRID,),
+    params=(
+        Param("x_min", "float", None, allow_none=True, label="West edge (x)", help="Empty = keep the grid's own edge."),
+        Param("x_max", "float", None, allow_none=True, label="East edge (x)", help="Empty = keep the grid's own edge."),
+        Param("y_min", "float", None, allow_none=True, label="South edge (y)", help="Empty = keep the grid's own edge."),
+        Param("y_max", "float", None, allow_none=True, label="North edge (y)", help="Empty = keep the grid's own edge."),
+    ),
+    description="""
+Keeps the nodes inside a rectangle and leaves the rest out, for example to invert
+one anomaly of a large survey. The values are copied, not interpolated: every node
+keeps its position and its value.
+""",
+)
+def _window(*, ctx, grid, x_min, x_max, y_min, y_max):
+    x0, x1, y0, y1 = grid.extent
+    u = _len_unit(grid.meta)
+    lo_x, hi_x = (x0 if x_min is None else x_min), (x1 if x_max is None else x_max)
+    lo_y, hi_y = (y0 if y_min is None else y_min), (y1 if y_max is None else y_max)
+    if lo_x >= hi_x or lo_y >= hi_y:
+        raise ParameterError("The west edge must be smaller than the east edge, and the south edge smaller than the "
+                             "north edge.")
+    tol_x, tol_y = 1e-3 * grid.dx, 1e-3 * grid.dy  # an edge typed on a node (rounded) keeps that node
+    j = np.flatnonzero((grid.x >= lo_x - tol_x) & (grid.x <= hi_x + tol_x))
+    i = np.flatnonzero((grid.y >= lo_y - tol_y) & (grid.y <= hi_y + tol_y))
+    if j.size < 2 or i.size < 2:
+        raise PreconditionError(f"The rectangle holds fewer than 2 x 2 nodes of the grid, which runs from x {x0:.10g} to "
+                                f"{x1:.10g} and from y {y0:.10g} to {y1:.10g} {u}.")
+    if lo_x < x0 - grid.dx or hi_x > x1 + grid.dx or lo_y < y0 - grid.dy or hi_y > y1 + grid.dy:
+        ctx.warn("The rectangle reaches beyond the grid; the part outside it has no data and was left out.")
+    v = grid.values[i[0]:i[-1] + 1, j[0]:j[-1] + 1]
+    valid = float(np.isfinite(v).mean())
+    if valid == 0:
+        raise PreconditionError("The rectangle holds only nodes without data.")
+    meta = grid.meta.derived(name=f"{grid.name} | window", provenance=ctx.provenance)
+    out = GridDataset(v, grid.x[j[0]], grid.y[i[0]], grid.dx, grid.dy, meta)
+    return OperationOutput([out], report={"nx": out.nx, "ny": out.ny, "extent": [float(e) for e in out.extent],
+                                          "valid_fraction": valid,
+                                          "kept_fraction": out.values.size / grid.values.size})
+
+
 # =============================================================================
 # Transforms
 # =============================================================================
@@ -1480,6 +1571,7 @@ def _uc(*, ctx, grid, height, **p):
         raise ParameterError("height must be > 0")
     out, diag = upward_continuation(grid.values, grid.dx, grid.dy, height, **_fft_kw(p))
     _warn_fft(diag, ctx)
+    _warn_scale(grid, ctx, height=height)
     kind = grid.meta.field_kind if grid.meta.field_kind != FieldKind.UNKNOWN else FieldKind.DERIVED
     return OperationOutput([_grid_out(grid, out, ctx, suffix=f"UC {height:g}", kind=kind,
                                       quantity=f"{grid.meta.quantity or grid.meta.field_kind.value} upward-continued {height:g}",
@@ -1502,6 +1594,7 @@ def _dc(*, ctx, grid, depth, cutoff_wavelength, order, **p):
     _require_cartesian(grid, ctx)
     out, diag = downward_continuation(grid.values, grid.dx, grid.dy, depth, cutoff_wavelength, order, **_fft_kw(p))
     _warn_fft(diag, ctx)
+    _warn_scale(grid, ctx, wavelength=cutoff_wavelength, what="stabilising cut-off wavelength")
     g = diag["max_gain"]
     ctx.warn(f"Downward continuation is unstable; maximum filter gain used = {g:.3g}: noise of 0.1 nT at the most "
              f"amplified wavelengths can become ~{0.1 * g:.3g} nT. Increase the cut-off wavelength if the result "
@@ -1590,6 +1683,7 @@ def _lp(*, ctx, grid, cutoff_wavelength, kind, order, **p):
     _require_cartesian(grid, ctx)
     out, diag = lowpass(grid.values, grid.dx, grid.dy, cutoff_wavelength, order, kind, **_fft_kw(p))
     _warn_fft(diag, ctx)
+    _warn_scale(grid, ctx, wavelength=cutoff_wavelength)
     return OperationOutput([_grid_out(grid, out, ctx, suffix=f"LP {cutoff_wavelength:g}", kind=grid.meta.field_kind,
                                       quantity=f"{grid.meta.quantity} low-pass {cutoff_wavelength:g}",
                                       unit=grid.meta.field_unit)], report=diag)
@@ -1605,6 +1699,7 @@ def _hp(*, ctx, grid, cutoff_wavelength, kind, order, **p):
     _require_cartesian(grid, ctx)
     out, diag = highpass(grid.values, grid.dx, grid.dy, cutoff_wavelength, order, kind, **_fft_kw(p))
     _warn_fft(diag, ctx)
+    _warn_scale(grid, ctx, wavelength=cutoff_wavelength)
     return OperationOutput([_grid_out(grid, out, ctx, suffix=f"HP {cutoff_wavelength:g}", kind=FieldKind.RESIDUAL,
                                       quantity=f"high-pass {cutoff_wavelength:g} of {grid.meta.quantity}",
                                       unit=grid.meta.field_unit)], report=diag)
@@ -1619,6 +1714,8 @@ def _bp(*, ctx, grid, short_wavelength, long_wavelength, order, **p):
     _require_cartesian(grid, ctx)
     out, diag = bandpass(grid.values, grid.dx, grid.dy, short_wavelength, long_wavelength, order, **_fft_kw(p))
     _warn_fft(diag, ctx)
+    _warn_scale(grid, ctx, wavelength=short_wavelength, what="short cut-off wavelength")
+    _warn_scale(grid, ctx, wavelength=long_wavelength, what="long cut-off wavelength")
     return OperationOutput([_grid_out(grid, out, ctx, suffix=f"BP {short_wavelength:g}-{long_wavelength:g}",
                                       kind=FieldKind.RESIDUAL, quantity="band-pass filtered field",
                                       unit=grid.meta.field_unit)], report=diag)
@@ -1675,6 +1772,7 @@ def _sep_uc(*, ctx, grid, height, **p):
     _require_cartesian(grid, ctx)
     reg, diag = upward_continuation(grid.values, grid.dx, grid.dy, height, **_fft_kw(p))
     _warn_fft(diag, ctx)
+    _warn_scale(grid, ctx, height=height)
     return _separation_outputs(grid, reg, ctx, f"UC {height:g}", diag)
 
 
@@ -1689,6 +1787,7 @@ def _sep_wl(*, ctx, grid, cutoff_wavelength, order, **p):
     _require_cartesian(grid, ctx)
     reg, diag = lowpass(grid.values, grid.dx, grid.dy, cutoff_wavelength, order, "butterworth", **_fft_kw(p))
     _warn_fft(diag, ctx)
+    _warn_scale(grid, ctx, wavelength=cutoff_wavelength)
     return _separation_outputs(grid, reg, ctx, f"LP {cutoff_wavelength:g}", diag)
 
 
@@ -1751,13 +1850,32 @@ def _profile(*, ctx, grid, x1, y1, x2, y2, n_points):
 @operation("analysis.sample_grid", title="Sample grid at survey points", category="Analysis",
            inputs=(SURVEY, GRID), params=(Param("column_name", "str", "grid_value"),),
            description="Adds a column with the grid value (bilinear) at each survey point, e.g. to compare gridded "
-                       "and observed values.")
+                       "and observed values. Reports the difference (grid minus reading), and separately on the tie "
+                       "lines: if the grid was made without them, that is the grid's real error.")
 def _sample(*, ctx, survey, grid, column_name):
     x, y = survey.xy()
     df = survey.data.copy()
     df[column_name] = grid.sample(x, y)
     out = survey.derive(data=df, name=f"{survey.name} | sampled", provenance=ctx.provenance)
-    return OperationOutput([out], report={"nan_samples": int(np.isnan(df[column_name]).sum())})
+    report = {"nan_samples": int(np.isnan(df[column_name]).sum())}
+    if survey.roles.field and survey.meta.field_unit == grid.meta.field_unit:
+        d = df[column_name].to_numpy(float) - survey.field_values()
+        ok = np.isfinite(d) & np.isfinite(x) & np.isfinite(y)
+        if ok.any():
+            report.update(_differences(d[ok], "difference"))
+            if survey.has("line_type"):
+                ties = tie_mask(survey.column("line_type"))
+            else:
+                ties = _ties_by_direction(x, y, survey.line_ids(), ok)[0] if survey.has("line") else np.zeros_like(ok)
+            if (ties & ok).any():
+                report.update(_differences(d[ties & ok], "tie_line_difference"))
+                report["tie_line_readings"] = int((ties & ok).sum())
+    return OperationOutput([out], report=report)
+
+
+def _differences(d, name: str) -> dict:
+    return {f"{name}_rms": float(np.sqrt(np.mean(d**2))), f"{name}_median_abs": float(np.median(np.abs(d))),
+            f"{name}_largest": float(np.abs(d).max())}
 
 
 # =============================================================================
@@ -1893,3 +2011,6 @@ def _synth_grid(*, ctx, model, field_intensity, field_inclination, field_declina
                        provenance=ctx.provenance)
     ctx.warn("SYNTHETIC grid: computed from a forward model, not observed.")
     return OperationOutput([g], report=g.stats())
+
+
+from magsurvey import ops_model as _ops_model  # noqa: E402, F401 - registers the modelling operations

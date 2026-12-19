@@ -7,7 +7,7 @@ import json
 
 from PySide6.QtWidgets import QTextBrowser
 
-from magsurvey.core.dataset import GridDataset
+from magsurvey.core.dataset import GridDataset, VolumeDataset
 from magsurvey.core.operations import REGISTRY
 from magsurvey.gui import theme as th
 from magsurvey.gui.widgets.common import CORRECTION_LABELS
@@ -47,7 +47,7 @@ class DetailsView(QTextBrowser):
             return (f"<p style='margin:14px 0 4px 0; font-family:{th.Fonts.display()}; font-size:9pt; "
                     f"font-weight:600; color:{t.text_faint}; letter-spacing:1px'>{e(text.upper())}</p>")
 
-        stats = ds.stats() if isinstance(ds, GridDataset) else None
+        stats = ds.stats() if isinstance(ds, (GridDataset, VolumeDataset)) else None
         if stats is None:
             f = ds.field_values() if ds.has("field") else None
             import numpy as np
@@ -60,6 +60,11 @@ class DetailsView(QTextBrowser):
                      ("Coordinate unit", m.xy_unit)]
         if isinstance(ds, GridDataset):
             meta_rows += [("Nodes", f"{ds.nx} × {ds.ny}"), ("Cell size", f"{ds.dx:g} × {ds.dy:g}"),
+                          ("Extent (W, E, S, N)", ", ".join(f"{v:.10g}" for v in ds.extent))]
+        elif isinstance(ds, VolumeDataset):
+            meta_rows += [("Cells (east × north × layers)", f"{ds.nx} × {ds.ny} × {ds.nz}"),
+                          ("Cell size", f"{ds.dx:g} × {ds.dy:g}"),
+                          ("Layer boundaries (depth)", ", ".join(f"{v:.4g}" for v in ds.depth_edges)),
                           ("Extent (W, E, S, N)", ", ".join(f"{v:.10g}" for v in ds.extent))]
         else:
             meta_rows += [("Records", f"{ds.n_records:,}"),

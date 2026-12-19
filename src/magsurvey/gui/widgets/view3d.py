@@ -1,5 +1,5 @@
 """3D view: a grid as a relief surface, a grid with the Euler depth estimates made
-from it, or a survey's readings at their elevations.
+from it, a survey's readings at their elevations, or the cells of a 3-D model.
 
 Two engines draw the same views:
 
@@ -26,20 +26,23 @@ from PySide6.QtWidgets import (
     QToolButton, QVBoxLayout, QWidget,
 )
 
-from magsurvey.core.dataset import GridDataset, SurveyDataset
+from magsurvey.core.dataset import GridDataset, SurveyDataset, VolumeDataset
 from magsurvey.gui import theme as th
 from magsurvey.gui.widgets.common import label, refresh_icons, tool
-from magsurvey.viz.maps import COLORMAPS, MapStyle
+from magsurvey.viz.maps import COLORMAPS, DEFAULT_CMAP, MapStyle
 from magsurvey.viz.scene3d import (
-    RELIEF_HEIGHT, colorbar, plot_relief, plot_scene, scene_exaggeration, style_axes,
+    RELIEF_HEIGHT, colorbar, plot_relief, plot_scene, plot_volume, scene_exaggeration, style_axes,
 )
 
 RELIEF, SCENE, READINGS = "Relief", "Depths below the grid", "Readings at their elevations"
+CELLS = "Cells of the model"
 MODE_TIPS = {
     RELIEF: "The grid as a surface: height and colour both show the field value.",
     SCENE: "The grid as a plane at its observation height, with the Euler depth estimates made from it "
            "drawn at their depths. All axes in metres.",
     READINGS: "Each reading at its position and elevation, coloured by its value.",
+    CELLS: "The cells whose value is at least the chosen part of the largest value. The outline of the model "
+           "depends on that choice: smooth models have no sharp edges.",
 }
 CAMERAS = (("oblique", "Oblique (from the south-south-west)"), ("top", "From above (map view)"),
            ("south", "From the south"), ("west", "From the west"))
@@ -141,6 +144,13 @@ class View3D(QWidget):
         self.cmap.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         self.cmap.setMaximumWidth(120)
         self.cmap.currentTextChanged.connect(self._schedule)
+        self.cmap.activated.connect(self._cmap_chosen)  # the user's choice only, not a change of dataset
+        self.cutoff = QDoubleSpinBox(decimals=0, minimum=1, maximum=99, singleStep=5, value=50)
+        self.cutoff.setPrefix("≥ ")
+        self.cutoff.setSuffix(" % of the largest")
+        self.cutoff.setKeyboardTracking(False)
+        self.cutoff.setToolTip("Only cells with at least this part of the model's largest value are drawn")
+        self.cutoff.valueChanged.connect(self._schedule)
         self.contours = QCheckBox("Contours")
         self.contours.setToolTip("Contour lines on the relief surface")
         self.contours.toggled.connect(self._schedule)
@@ -175,6 +185,7 @@ class View3D(QWidget):
         fl.addWidget(label("Show", "muted"))
         fl.addWidget(self.mode)
         fl.addWidget(self.sets)
+        fl.addWidget(self.cutoff)
         fl.addStretch(1)
         self._second = QWidget()
         sl = QHBoxLayout(self._second)
@@ -237,6 +248,11 @@ class View3D(QWidget):
         finally:
             self._creating = False
 
+    def _cmap_chosen(self, _index: int) -> None:
+        from magsurvey.gui.widgets.map_view import remember_cmap
+
+        remember_cmap(self._ds, self.cmap.currentText())
+
     def shutdown(self) -> None:
         """Release the GPU view (call before the window closes)."""
         if self.gpu is not None:
@@ -272,7 +288,9 @@ class View3D(QWidget):
                         break
         except Exception:  # noqa: BLE001 - related datasets are optional
             self._euler, self._grid_for_euler = [], None
-        if isinstance(ds, GridDataset):
+        if isinstance(ds, VolumeDataset):
+            self._set_modes([CELLS])
+        elif isinstance(ds, GridDataset):
             keep = self.mode.currentText() if self.mode.count() > 1 else RELIEF
             self._set_modes([RELIEF, SCENE] if self._euler else [RELIEF], keep)
         elif self._grid_for_euler is not None:
@@ -316,6 +334,7 @@ class View3D(QWidget):
     def _update_option_visibility(self) -> None:
         mode = self.mode.currentText()
         self.sets.setVisible(mode == SCENE and self.sets.count() > 1)
+        self.cutoff.setVisible(mode == CELLS)
         self.contours.setVisible(mode == RELIEF and self.engine == "gpu")
         self.camera_btn.setVisible(self.engine == "gpu")
 
@@ -509,6 +528,10 @@ class View3D(QWidget):
             hint = (f"{n} Euler depth estimate(s) below the grid, which is drawn at its observation height "
                     f"({h:g} {lu}). Each depth assumes the structural index in its name. "
                     f"Vertical × {exag:g} (× 1 = true scale).")
+        elif isinstance(ds, VolumeDataset):
+            self._scene = vtk3d.draw_volume(pl, ds, style, cutoff=self._cutoff_value(ds), exaggeration=exag,
+                                            text_colour=text, box_colour=box)
+            hint = self._volume_hint(ds, exag)
         elif isinstance(ds, GridDataset):
             self._scene = vtk3d.draw_relief(pl, ds, style, exaggeration=exag, contours=self.contours.isChecked(),
                                             text_colour=text, box_colour=box)
@@ -589,6 +612,11 @@ class View3D(QWidget):
                 if n == 0:
                     hint = "The Euler results of this grid have no accepted solutions. " + hint
                 default = (18, -60)
+            elif isinstance(ds, VolumeDataset):
+                sm = plot_volume(ax, ds, style, cutoff=self._cutoff_value(ds), exaggeration=exag)
+                colorbar(fig, ax, sm, f"[{ds.meta.field_unit}]")
+                hint = self._volume_hint(ds, exag)
+                default = (22, -60)
             elif isinstance(ds, GridDataset):
                 sm = plot_relief(ax, ds, style, exaggeration=exag)
                 colorbar(fig, ax, sm, f"[{ds.meta.field_unit}]")
@@ -606,6 +634,19 @@ class View3D(QWidget):
             style_axes(ax, pane=t.surface_alt if t.dark else "#F2F2F2", grid=t.border, text=t.text_muted)
             ax.view_init(*(view or default))
         return hint + " Drag to rotate."
+
+    def _cutoff_value(self, ds) -> float:
+        """The smallest size of a value drawn (always above zero: empty ground is not drawn)."""
+        return self.cutoff.value() / 100 * ds.peak if ds.peak > 0 else np.inf
+
+    def _volume_hint(self, ds, exag: float) -> str:
+        if not ds.peak > 0:
+            return "The model has no susceptibility anywhere."
+        c = self._cutoff_value(ds)
+        n = int((np.abs(ds.values) >= c).sum())
+        sign = " (negative: magnetised against the field)" if np.nanmin(ds.values) <= -c else ""
+        return (f"{n:,} of {ds.values.size:,} cells with at least {c:.3g} {ds.meta.field_unit}{sign}. The model is smooth, so "
+                f"the size of the body shown depends on this choice. Vertical × {exag:g} (× 1 = true scale).")
 
     @staticmethod
     def _readings_hint(ds, exag: float) -> str:
@@ -682,4 +723,4 @@ def _len_unit(ds) -> str:
 def _default_cmap(ds) -> str:
     from magsurvey.gui.widgets.map_view import MapView
 
-    return MapView.default_cmap(ds) if ds is not None else "viridis"
+    return MapView.default_cmap(ds) if ds is not None else DEFAULT_CMAP

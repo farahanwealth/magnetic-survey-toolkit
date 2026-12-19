@@ -31,11 +31,14 @@ from typing import Any, Callable
 import pandas as pd
 
 from magsurvey._version import __version__
-from magsurvey.core.dataset import Dataset, DatasetMeta, GridDataset, SurveyDataset, jsonable, utc_now_iso
+from magsurvey.core.dataset import (
+    Dataset, DatasetMeta, GridDataset, SurveyDataset, VolumeDataset, jsonable, utc_now_iso,
+)
 from magsurvey.core.errors import MagSurveyError
 from magsurvey.core.operations import OperationResult, ProcessingStep, get_operation, run_operation
 from magsurvey.io.grids import load_grid_npz, save_grid_npz
 from magsurvey.io.tabular import ImportSpec, sha256_file
+from magsurvey.io.volumes import load_volume_npz, save_volume_npz
 
 PROJECT_FILE = "project.json"
 FORMAT = "magsurvey-project"
@@ -83,7 +86,7 @@ CACHE_BYTES = 2_000_000_000
 
 def _nbytes(ds: Dataset) -> int:
     try:
-        if isinstance(ds, GridDataset):
+        if isinstance(ds, (GridDataset, VolumeDataset)):
             return int(ds.values.nbytes)
         return int(ds.data.memory_usage(index=False, deep=False).sum())
     except Exception:  # noqa: BLE001 - only used to bound the cache
@@ -197,7 +200,13 @@ class Project:
         e = self._data["datasets"].get(dataset_id)
         if e is None:
             raise ProjectError(f"Unknown dataset id {dataset_id}")
-        ds: Dataset = load_grid_npz(self.root / e["path"]) if e["kind"] == "grid" else _load_survey(self.root, e["path"])
+        ds: Dataset
+        if e["kind"] == "grid":
+            ds = load_grid_npz(self.root / e["path"])
+        elif e["kind"] == "volume":
+            ds = load_volume_npz(self.root / e["path"])
+        else:
+            ds = _load_survey(self.root, e["path"])
         self._remember(ds)
         return ds
 
@@ -214,6 +223,9 @@ class Project:
         if isinstance(ds, GridDataset):
             rel = f"grids/{ds.id}.npz"
             save_grid_npz(ds, self.root / rel)
+        elif isinstance(ds, VolumeDataset):
+            rel = f"grids/{ds.id}.npz"
+            save_volume_npz(ds, self.root / rel)
         else:
             rel = _save_survey(ds, self.root)
         prov = ds.meta.provenance
@@ -341,7 +353,11 @@ class Project:
                                                       "f_source": f_source, "name": name})
 
     def import_grid(self, path: str | Path, field_kind: str = "unknown", unit: str = "nT") -> OperationResult:
-        rel = self.store_raw_file(path)
+        from magsurvey.io import geosoft_grd
+
+        # a Geosoft grid's coordinate system is in a file beside it
+        comps = geosoft_grd.sidecars(path) if geosoft_grd.is_geosoft_grd(path) else []
+        rel = self.store_raw_file(path, comps)
         return self.run("io.import_grid", params={"path": rel, "field_kind": field_kind, "unit": unit})
 
     def add_external(self, ds: Dataset) -> str:

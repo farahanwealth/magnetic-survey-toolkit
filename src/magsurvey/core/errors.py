@@ -34,5 +34,12 @@ class ParameterError(MagSurveyError):
     """An operation parameter is missing, of the wrong type or out of range."""
 
 
+class Cancelled(MagSurveyError):
+    """The user stopped a running operation; it leaves no result."""
+
+    def __init__(self, message: str = "Stopped. Nothing was changed."):
+        super().__init__(message)
+
+
 class ScientificWarning(UserWarning):
     """A result is valid but has a scientific limitation the user must see."""

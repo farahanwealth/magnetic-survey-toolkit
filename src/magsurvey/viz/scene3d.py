@@ -260,3 +260,49 @@ def colorbar(fig, ax, mappable, label: str = ""):
 
 def field_label(meta) -> str:
     return unit_label(meta)
+
+
+def plot_volume(ax, vol, style: MapStyle | None = None, *, cutoff: float, exaggeration: float = 1.0):
+    """The outer faces of the cells of a 3-D model whose values are at least ``cutoff`` in size.
+    Returns the mappable for a colour bar. Exaggeration 1 is true scale."""
+    from matplotlib.cm import ScalarMappable
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    from magsurvey.viz.volumes import volume_limits
+
+    style = style or MapStyle()
+    norm = mcolors.Normalize(*volume_limits(vol))
+    cmap = matplotlib.colormaps[style.cmap]
+    west, east, south, north = vol.extent
+    edges = (-vol.depth_edges, np.linspace(south, north, vol.ny + 1), np.linspace(west, east, vol.nx + 1))
+    mask = np.pad(np.nan_to_num(np.abs(vol.values), nan=-np.inf) >= cutoff, 1)
+    inner = (slice(1, -1),) * 3
+    faces, values, shade = [], [], []
+    for axis, (light_lo, light_hi) in enumerate(((1.0, 0.6), (0.75, 0.85), (0.8, 0.9))):  # top brightest
+        others = [a for a in range(3) if a != axis]
+        for side, light in ((0, light_lo), (1, light_hi)):
+            shown = mask[inner] & ~np.roll(mask, 1 if side == 0 else -1, axis)[inner]
+            idx = np.argwhere(shown)
+            if not len(idx):
+                continue
+            quad = np.empty((len(idx), 4, 3))
+            for c, (a, b) in enumerate(((0, 0), (1, 0), (1, 1), (0, 1))):
+                corner = {axis: side, others[0]: a, others[1]: b}
+                for d, column in ((0, 2), (1, 1), (2, 0)):
+                    quad[:, c, column] = edges[d][idx[:, d] + corner[d]]
+            faces.append(quad)
+            values.append(vol.values[tuple(idx.T)])
+            shade.append(np.full(len(idx), light))
+    if faces:
+        rgba = cmap(norm(np.concatenate(values)))
+        rgba[:, :3] *= np.concatenate(shade)[:, None]
+        ax.add_collection3d(Poly3DCollection(np.concatenate(faces), facecolors=rgba, edgecolors=rgba, linewidths=0.2))
+    lu = {"metre": "m", "degree": "deg", "unknown": "units"}.get(vol.meta.xy_unit, vol.meta.xy_unit)
+    ax.set_xlim(west, east)
+    ax.set_ylim(south, north)
+    ax.set_zlim(-vol.depth_edges[-1], -vol.depth_edges[0])
+    ax.set_box_aspect((east - west, north - south, exaggeration * float(np.ptp(vol.depth_edges))))
+    ax.set_xlabel(f"Easting [{lu}]")
+    ax.set_ylabel(f"Northing [{lu}]")
+    ax.set_zlabel(f"Height [{lu}]")
+    return ScalarMappable(norm=norm, cmap=cmap)

@@ -148,6 +148,17 @@ def test_grid_traverse_lines_only():
     c = run_operation("gridding.grid", {"survey": with_ties}, p)
     assert "tie_records_excluded" not in c.report
     assert np.nanmax(np.abs(c.output.values - b.output.values)) > 20
+    # Without a line-type column the ties are recognised by direction, and named.
+    names_only = SurveyDataset(df, ColumnRoles(x=ds.roles.x, y=ds.roles.y, field=fcol, line=ds.roles.line), ds.meta)
+    d = run_operation("gridding.grid", {"survey": names_only}, {**p, "exclude_tie_lines": True})
+    np.testing.assert_array_equal(d.output.values, b.output.values)
+    first_tie = str(df.loc[tie, ds.roles.line].iloc[0])
+    assert any("by direction" in w and first_tie in w for w in d.warnings)
+    # A survey of traverse lines only: nothing is left out, and it says so.
+    no_ties = names_only.derive(data=df.loc[~tie].reset_index(drop=True), name="x", provenance=ds.meta.provenance)
+    e = run_operation("gridding.grid", {"survey": no_ties}, {**p, "exclude_tie_lines": True})
+    np.testing.assert_array_equal(e.output.values, b.output.values)
+    assert any("no tie lines were found" in w for w in e.warnings)
     plain = SurveyDataset(df, ColumnRoles(x=ds.roles.x, y=ds.roles.y, field=fcol), ds.meta)
     with pytest.raises(MetadataError, match="line-type"):
         run_operation("gridding.grid", {"survey": plain}, {**p, "exclude_tie_lines": True})

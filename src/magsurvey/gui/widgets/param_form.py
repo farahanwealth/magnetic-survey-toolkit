@@ -39,8 +39,11 @@ CHOICE_LABELS = {
     "cubic": "cubic (triangulation)", "idw": "inverse distance weighting", "nearest": "nearest neighbour",
     "block_mean": "block mean", "block_median": "block median",
     "butterworth": "Butterworth", "gaussian": "Gaussian",
+    "edge_level": "median along the edges", "fit_constant": "constant, fitted with the model",
+    "fit_plane": "plane, fitted with the model", "susceptibility": "susceptibility only",
+    "position": "susceptibility and position", "shape": "susceptibility and shape",
     "keep": "keep as it is", "total_field": "total field", "anomaly": "anomaly", "regional": "regional",
-    "residual": "residual", "derived": "derived", "unknown": "unknown",
+    "residual": "residual", "derived": "derived", "model": "model of the ground", "unknown": "unknown",
     "NS": "north–south", "EW": "east–west", "median": "median", "first": "first reading", "value": "a given value",
 }
 

@@ -35,11 +35,12 @@ from magsurvey.core.dataset import (
     GridDataset,
     Provenance,
     SurveyDataset,
+    VolumeDataset,
     jsonable,
     new_id,
     utc_now_iso,
 )
-from magsurvey.core.errors import ParameterError, PreconditionError, ScientificWarning
+from magsurvey.core.errors import Cancelled, ParameterError, PreconditionError, ScientificWarning
 
 PARAM_KINDS = ("float", "int", "bool", "str", "choice", "column", "floats", "text")
 
@@ -125,13 +126,13 @@ class InputSlot:
     """A named dataset input of an operation."""
 
     name: str
-    kind: str  # "survey", "grid" or "any"
+    kind: str  # "survey", "grid", "volume", or "any" (a survey or a grid)
     label: str = ""
     optional: bool = False
 
     def accepts(self, ds: Dataset) -> bool:
         kind = getattr(ds, "kind", None)
-        return kind in ("survey", "grid") and (self.kind == "any" or kind == self.kind)
+        return kind in ("survey", "grid") if self.kind == "any" else kind == self.kind
 
 
 @dataclass
@@ -195,6 +196,9 @@ class OpContext:
             self.warnings.append(message)
 
     def progress(self, fraction: float, message: str = "") -> None:
+        """Report progress; also the point at which a stopped operation ends."""
+        if self.cancelled():
+            raise Cancelled
         if self._progress is not None:
             self._progress(max(0.0, min(1.0, float(fraction))), message)
 
@@ -412,6 +416,8 @@ def run_operation(
     with _warnings.catch_warnings(record=True) as caught:
         _warnings.simplefilter("always", ScientificWarning)
         out = spec.func(ctx=ctx, **inputs, **p)
+    if ctx.cancelled():
+        raise Cancelled
     for w in caught:
         if issubclass(w.category, ScientificWarning):
             ctx.warn(str(w.message))
@@ -434,6 +440,8 @@ def run_operation(
             finalised.append(g)
         elif isinstance(ds, SurveyDataset):
             finalised.append(SurveyDataset(data=ds.data, roles=ds.roles, meta=meta))
+        elif isinstance(ds, VolumeDataset):
+            finalised.append(replace(ds, meta=meta))
         else:  # pragma: no cover - defensive
             raise TypeError(type(ds))
 

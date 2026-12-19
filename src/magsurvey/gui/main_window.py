@@ -11,8 +11,11 @@ progress, the value under the cursor and the activity log.
 from __future__ import annotations
 
 import json
+import sys
+import threading
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt, QThreadPool, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont, QKeySequence, QShortcut
@@ -22,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from magsurvey._version import __version__
-from magsurvey.core.dataset import GridDataset, SurveyDataset
+from magsurvey.core.dataset import GridDataset, SurveyDataset, VolumeDataset
 from magsurvey.core.operations import REGISTRY, get_operation, run_operation
 from magsurvey.gui import theme as th
 from magsurvey.gui.dialogs.import_dialog import ImportDialog
@@ -39,6 +42,7 @@ from magsurvey.gui.widgets.operation_panel import OperationPanel
 from magsurvey.gui.widgets.palette import CommandPalette
 from magsurvey.gui.widgets.passport import Passport
 from magsurvey.gui.widgets.profile_view import ProfileView
+from magsurvey.gui.widgets.section_view import SectionView
 from magsurvey.gui.widgets.view3d import View3D
 from magsurvey.gui.widgets.rail import WorkflowRail
 from magsurvey.gui.widgets.welcome import WelcomePage, forget_project, recent_projects, remember_project
@@ -48,11 +52,27 @@ from magsurvey.project import Project, ProjectError
 from magsurvey.workflow import ACTIONS, KEYWORDS, PaletteEntry, stage_of
 
 DOCS = Path(__file__).resolve().parents[3] / "docs"
-TABLE_EXT = {".csv", ".txt", ".xyz", ".dat"}
+#: The documentation online, rendered with its figures and equations. The Windows
+#: application carries a copy in its docs folder for reading offline.
+DOCS_URL = "https://github.com/farahanwealth/magnetic-survey-toolkit/{}/main/docs/{}"
+
+
+def open_doc(rel: str) -> None:
+    """Open a document: from a source checkout, the local file (it matches the
+    code); in the Windows application, the rendered page online, since Windows
+    has no viewer for Markdown files."""
+    local = DOCS / rel
+    if local.exists() and not getattr(sys, "frozen", False):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(local)))
+    else:
+        QDesktopServices.openUrl(QUrl(DOCS_URL.format("tree" if local.suffix == "" else "blob", rel)))
+
+
+TABLE_EXT = {".csv", ".txt", ".xyz", ".dat", ".gdb"}
 GRID_EXT = {".tif", ".tiff", ".asc", ".grd", ".gxf"}
-TABS = ("Map", "Table", "Profile", "Details", "History", "3D")
+TABS = ("Map", "Table", "Profile", "Details", "History", "3D", "Section")
 TAB_ICONS = {"Map": "map", "Table": "table", "Profile": "chart", "Details": "info", "History": "history",
-             "3D": "relief"}
+             "3D": "relief", "Section": "section"}
 
 
 class HeaderBar(QFrame):
@@ -147,8 +167,13 @@ class MainWindow(QMainWindow):
         self.details = DetailsView()
         self.history = HistoryView()
         self.view3d = View3D()
+        self.section = SectionView()
+        self.section.save_requested.connect(self._save_section)
+        self.section.message.connect(self._section_message)
+        self.profile.model_requested.connect(self._model_profile)
+        self._after_run = None  # called with the new dataset's id once the running operation has finished
         self.pages = QStackedWidget()
-        for w in (self.map, self.table, self.profile, self.details, self.history, self.view3d):
+        for w in (self.map, self.table, self.profile, self.details, self.history, self.view3d, self.section):
             self.pages.addWidget(w)
         self.tabs_group = QButtonGroup(self)
         seg = QFrame()
@@ -252,6 +277,11 @@ class MainWindow(QMainWindow):
         self.progress = QProgressBar(maximumWidth=160)
         self.progress.setTextVisible(False)
         self.progress.setVisible(False)
+        self.stop_btn = button("Stop", "ghost")
+        self.stop_btn.setToolTip("Stop the running operation. Nothing is added to the project.")
+        self.stop_btn.setVisible(False)
+        self.stop_btn.clicked.connect(self.stop_operation)
+        self._stop = None  # threading.Event of the running operation
         self.cursor_label = label("", "mono")
         self.activity_btn = button("Activity", "ghost", icon="activity")
         self.activity_btn.setCheckable(True)
@@ -260,11 +290,13 @@ class MainWindow(QMainWindow):
         sb.setSizeGripEnabled(False)
         sb.addWidget(self.busy_label)
         sb.addWidget(self.progress)
+        sb.addWidget(self.stop_btn)
         sb.addWidget(self.cursor_label, 1)
         sb.addPermanentWidget(self.activity_btn)
         self.map.cursor_text.connect(self.cursor_label.setText)
         self.view3d.cursor_text.connect(self.cursor_label.setText)
         self.map.profile_drawn.connect(self._on_profile)
+        self.map.window_requested.connect(self._on_window)
 
         self._build_menus()
         self._shortcuts()
@@ -299,8 +331,8 @@ class MainWindow(QMainWindow):
         self._act(f, "E&xample project…", self.example_project)
         self._act(f, "&Close project", lambda: self.set_project(None), needs_project=True)
         f.addSeparator()
-        self._act(f, "Import &table (CSV/TXT/XYZ)…", lambda: self.import_table(), "Ctrl+I", needs_project=True)
-        self._act(f, "Import &grid (GeoTIFF/ASCII)…", lambda: self.import_grid(), needs_project=True)
+        self._act(f, "Import &table (CSV/TXT/XYZ/GDB)…", lambda: self.import_table(), "Ctrl+I", needs_project=True)
+        self._act(f, "Import &grid (GeoTIFF, ASCII, Surfer, Geosoft)…", lambda: self.import_grid(), needs_project=True)
         self._act(f, "Import &observatory data (IAGA-2002)…", lambda: self.import_iaga2002(), needs_project=True)
         self._act(f, "Write example data &files…", self.generate_examples)
         f.addSeparator()
@@ -317,7 +349,7 @@ class MainWindow(QMainWindow):
         self._act(d, "Run quality-control checks…", lambda: self._goto_op("qc.run_checks"), needs_dataset=True)
         self._act(d, "Remove selected derived dataset…", self.remove_dataset, needs_dataset=True)
         p = mb.addMenu("&Project")
-        self._act(p, "Edit survey metadata…", self.edit_survey_metadata, needs_project=True)
+        self._act(p, "Survey details…", self.edit_survey_metadata, needs_project=True)
         self._act(p, "Interpretation notes…", self.edit_notes, needs_project=True)
         self._act(p, "Verify raw files (SHA-256)", self.verify_raw, needs_project=True)
         self._act(p, "Open project folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.project.root))),
@@ -346,11 +378,9 @@ class MainWindow(QMainWindow):
         for a in (self.act_datasets, self.act_ops, self.act_activity):
             v.addAction(a)
         h = mb.addMenu("&Help")
-        guide = DOCS / "USER_GUIDE.md"
-        if guide.is_file():
-            self._act(h, "User guide", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(guide))))
-        if (DOCS / "theory").is_dir():
-            self._act(h, "Theory notes", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(DOCS / "theory"))))
+        self._act(h, "User guide", lambda: open_doc("USER_GUIDE.md"))
+        self._act(h, "Theory notes", lambda: open_doc("theory"))
+        self._act(h, "Validation (accuracy checks)", lambda: open_doc("VALIDATION.md"))
         self._act(h, "Keyboard shortcuts", self.show_shortcuts)
         self._act(h, "About", self.about)
 
@@ -392,22 +422,45 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, ev)
 
     def _adapt_tabs(self) -> None:
-        """On narrow windows (e.g. 1280 px at 150 % scaling) inactive tabs show only
-        their icons, so the map tools fit on the same row, and on any page when the
-        names would not fit; the active tab keeps its name."""
+        """Fit the tabs and the map tools on one row, measured rather than guessed, so
+        it holds for any font and display scale. Steps, as the panel narrows: inactive
+        tabs show only their icons, then the Display button, then the colour-scale box
+        shows only its colours; below that the map tools move to a second row."""
         if not hasattr(self, "canvas_panel"):
             return
-        w = self.canvas_panel.width()
-        map_tools = self.pages.currentIndex() == 0
-        names = sum(b.fontMetrics().horizontalAdvance(b.text()) + 46 for b in self.tabs_group.buttons())
-        compact = (map_tools and w < 900) or names > w - 30
-        for b in self.tabs_group.buttons():
-            b.setToolButtonStyle(Qt.ToolButtonIconOnly if (compact and not b.isChecked())
-                                 else Qt.ToolButtonTextBesideIcon)
-        self.map.display_btn.setToolButtonStyle(Qt.ToolButtonIconOnly if w < 700 else Qt.ToolButtonTextBesideIcon)
-        self.map.cmap.setMinimumWidth(78 if w < 640 else 150)  # narrow: the colour swatch alone
-        two_rows = w < 600
-        bar = self.map.bar
+        m, buttons = self.map, self.tabs_group.buttons()
+        seg = buttons[0].parentWidget()
+        margins = self.canvas_panel.layout().contentsMargins()
+        avail = self.canvas_panel.width() - margins.left() - margins.right() - 2 * self.tab_row.spacing() - 8
+        full_cmap = m.cmap_full_width()
+
+        def width(w) -> int:
+            w.layout().invalidate()  # measure the new arrangement, not the cached one
+            return w.layout().sizeHint().width()
+
+        def arrange(compact: bool, display_text: bool, cmap_full: bool) -> int:
+            for b in buttons:
+                b.setToolButtonStyle(Qt.ToolButtonIconOnly if (compact and not b.isChecked())
+                                     else Qt.ToolButtonTextBesideIcon)
+            m.display_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if display_text else Qt.ToolButtonIconOnly)
+            m.cmap.setMinimumWidth(full_cmap if cmap_full else 78)
+            return width(seg)
+
+        if self.pages.currentIndex() != 0:  # no map tools: only the tab names need room
+            if arrange(False, True, True) > avail:
+                arrange(True, True, True)
+            return
+        two_rows = True
+        for state in ((False, True, True), (True, True, True), (True, False, True), (True, False, False)):
+            if arrange(*state) + width(m.bar) <= avail:
+                two_rows = False
+                break
+        if two_rows:  # the tools have a row of their own
+            compact = arrange(False, True, True) > avail
+            arrange(compact, True, True)
+            roomy = width(m.bar) <= avail
+            arrange(compact, roomy, roomy)
+        bar = m.bar
         if two_rows and self.tab_row.indexOf(bar) >= 0:
             self.tab_row.removeWidget(bar)
             self.tool_row.addWidget(bar)
@@ -449,6 +502,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):  # noqa: N802
         th.settings().setValue("body_split", self.body_split.sizes())
         self.view3d.shutdown()
+        self.stop_operation()  # otherwise the program would go on calculating without a window
         super().closeEvent(e)
 
     # ================================================================== messages
@@ -479,7 +533,7 @@ class MainWindow(QMainWindow):
             "Ctrl+Enter       Run the operation shown in the operation panel",
             "Ctrl+I           Import a survey table",
             "Ctrl+E           Export the selected dataset",
-            "Ctrl+1 … Ctrl+6  Map, Table, Profile, Details, History, 3D",
+            "Ctrl+1 … Ctrl+7  Map, Table, Profile, Details, History, 3D, Section",
             "Ctrl+N / Ctrl+O  New / open project",
             "Ctrl+Q           Quit"]))
 
@@ -551,6 +605,8 @@ class MainWindow(QMainWindow):
             self.report(True)
         elif key == "export_recipe":
             self.export_recipe()
+        elif key == "section_editor":
+            self.show_tab(TABS.index("Section"))
         elif key == "compare":
             if self.map.compare_btn.isEnabled():
                 self.show_tab(0)
@@ -670,6 +726,7 @@ class MainWindow(QMainWindow):
         self.details.show_nothing()
         self.profile.show_nothing()
         self.view3d.show_nothing()
+        self.section.show_nothing()
         self.ops.set_suggestions(suggest_next_steps(self.project, None))
 
     def _on_select(self, did: str):
@@ -696,9 +753,13 @@ class MainWindow(QMainWindow):
         else:
             summary = {k: str(v) for k, v in ds.summary().items()}
             self.table_model.set_frame(pd.DataFrame({"property": list(summary), "value": list(summary.values())}))
-            self.profile.show_grid_hint(ds)
+            if isinstance(ds, VolumeDataset):
+                self.profile.show_volume(ds)
+            else:
+                self.profile.show_grid_hint(ds)
         self.details.show_dataset(ds, self.project)
         self.view3d.show_dataset(ds, self.project)
+        self.section.show_dataset(ds, self.project)
         self.ops.set_current_dataset(did)
         try:
             self.ops.set_suggestions(suggest_next_steps(self.project, did))
@@ -742,7 +803,10 @@ class MainWindow(QMainWindow):
             show_error(self, "Input missing", str(exc))
             return
         self._set_busy(True, spec.title)
-        w = Worker(run_operation, name, resolved, params, base_dir=str(self.project.root))
+        self._stop = threading.Event()
+        self.stop_btn.setEnabled(True)
+        self.stop_btn.setVisible(True)
+        w = Worker(run_operation, name, resolved, params, base_dir=str(self.project.root), cancel=self._stop.is_set)
         # Keep a Python reference while the task runs: otherwise the QRunnable and
         # its signal object can be garbage-collected and the result silently lost.
         self._workers.add(w)
@@ -753,7 +817,16 @@ class MainWindow(QMainWindow):
         w.setAutoDelete(False)
         self.pool.start(w)
 
+    def stop_operation(self) -> None:
+        """Ask the running operation to stop; it does so at its next step, and its result is not kept."""
+        if self._stop is not None:
+            self._stop.set()
+            self.stop_btn.setEnabled(False)
+            self.busy_label.setText(f"{self._busy_title}: stopping…")
+
     def _progress(self, f: float, msg: str) -> None:
+        if self._stop is not None and self._stop.is_set():
+            return
         self.progress.setRange(0, 100)
         self.progress.setValue(int(100 * f))
         if msg:
@@ -764,6 +837,9 @@ class MainWindow(QMainWindow):
         self._busy_title = title
         self.progress.setVisible(busy)
         self.progress.setRange(0, 0 if busy else 100)
+        if not busy:
+            self._stop = None
+            self.stop_btn.setVisible(False)
         self.busy_label.setText(f"Running: {title}…" if busy else "")
         self.ops.set_busy(busy)
         if busy:
@@ -781,6 +857,9 @@ class MainWindow(QMainWindow):
         for wmsg in res.warnings:
             self.message(wmsg, "warn")
         self.refresh(select=ids[0] if ids else self.current_id)
+        then, self._after_run = self._after_run, None
+        if then is not None and ids:
+            then(ids[0])
         n = len(res.warnings)
         self.toast.show_message(
             f"{spec.title} finished in {res.step.duration_s:.2f} s → {outs}"
@@ -788,11 +867,18 @@ class MainWindow(QMainWindow):
             "warn" if n else "ok", action_text="Read" if n else "",
             action=(lambda: self.activity_btn.setChecked(True)) if n else None)
         if not res.outputs or spec.name in ("analysis.power_spectrum", "corrections.tie_line_levelling",
-                                            "gridding.kriging", "gridding.equivalent_sources"):
+                                            "gridding.kriging", "gridding.equivalent_sources", "analysis.sample_grid",
+                                            "modelling.invert_susceptibility"):
             self._show_report(spec, res)
 
     def _on_failed(self, spec, msg, tb):
+        stopped = self._stop is not None and self._stop.is_set() and not tb
         self._set_busy(False)
+        self._after_run = None
+        if stopped:
+            self.message(f"{spec.title}: {msg}")
+            self.toast.show_message(f"{spec.title}: {msg}", "info")
+            return
         self.message(f"{spec.title} failed: {msg}", "error", details=tb)
         show_error(self, f"{spec.title} was not run", msg, tb)
 
@@ -808,8 +894,30 @@ class MainWindow(QMainWindow):
         self.act_ops.setChecked(True)
         self.ops.select_operation(name)
 
+    def _section_message(self, text: str, level: str) -> None:
+        self.message(text, level)
+        self.toast.show_message(text, level)
+
+    def _save_section(self, did: str, params: dict) -> None:
+        """Store the model drawn in the Section tab (runs modelling.profile_model on its data)."""
+        self.run_operation("modelling.profile_model", {"survey": did}, params)
+
+    def _model_profile(self, grid_id: str, x1: float, y1: float, x2: float, y2: float) -> None:
+        """Extract the profile drawn across a grid as a dataset and open it in the Section tab."""
+        if self.project is None or self._busy:
+            return
+        g = self.project.get(grid_id)
+        step = 0.5 * min(g.dx, g.dy)
+        n = int(min(max(np.hypot(x2 - x1, y2 - y1) / step + 1, 50), 1000))
+        self._after_run = lambda _did: self.show_tab(TABS.index("Section"))
+        self.run_operation("analysis.profile", {"grid": grid_id}, {"x1": x1, "y1": y1, "x2": x2, "y2": y2, "n_points": n})
+
     def _on_profile(self, x1, y1, x2, y2):
         ds = self.project.get(self.current_id) if self.current_id else None
+        if isinstance(ds, VolumeDataset):
+            self.profile.show_volume(ds, (x1, y1, x2, y2))
+            self.show_tab(2)
+            return
         if isinstance(ds, GridDataset):
             self.profile.show_grid_profile(self.project, ds, x1, y1, x2, y2)
             self.show_tab(2)
@@ -819,6 +927,24 @@ class MainWindow(QMainWindow):
                                       params={"x1": round(x1, 2), "y1": round(y1, 2), "x2": round(x2, 2),
                                               "y2": round(y2, 2)},
                                       note="The coordinates of the profile you drew were entered.")
+
+    def _on_window(self, x0, x1, y0, y1):
+        """Fill in 'Cut out part of a grid' with the area on show; running it stays the user's step."""
+        ds = self.project.get(self.current_id) if self.current_id else None
+        if not isinstance(ds, GridDataset):
+            return
+        inside = [n[(n >= lo) & (n <= hi)] for n, lo, hi in ((ds.x, x0, x1), (ds.y, y0, y1))]
+        if min(len(n) for n in inside) < 2:
+            self.message("The area on show holds fewer than 2 × 2 grid nodes: zoom out a little first.")
+            return
+        if all(len(n) == full for n, full in zip(inside, (ds.nx, ds.ny))):
+            self.message("The whole grid is on show. Zoom to the area you want first, then click again.")
+            return
+        (wx, wy) = inside
+        edges = {"x_min": wx[0], "x_max": wx[-1], "y_min": wy[0], "y_max": wy[-1]}
+        self.ops.select_operation("gridding.window", inputs={"grid": ds.id},
+                                  params={k: float(f"{v:.10g}") for k, v in edges.items()},
+                                  note=f"The edges of the area on show were entered ({len(wx)} × {len(wy)} nodes).")
 
     # ================================================================== drag & drop
     def dragEnterEvent(self, e):  # noqa: N802
@@ -929,6 +1055,9 @@ class MainWindow(QMainWindow):
         if isinstance(ds, GridDataset):
             filt = ("GeoTIFF (*.tif);;ESRI ASCII grid (*.asc);;Surfer ASCII grid (*.grd);;PNG figure (*.png);;"
                     "SVG figure (*.svg);;PDF figure (*.pdf)")
+        elif isinstance(ds, VolumeDataset):
+            filt = ("UBC-GIF mesh and model (*.msh);;CSV of all cells (*.csv);;VTK grid (*.vtr);;PNG figure (*.png);;"
+                    "SVG figure (*.svg);;PDF figure (*.pdf)")
         else:
             filt = ("CSV + metadata (*.csv);;Geosoft-style XYZ (*.xyz);;GeoPackage points (*.gpkg);;PNG figure (*.png);;"
                     "SVG figure (*.svg);;PDF figure (*.pdf)")
@@ -941,12 +1070,21 @@ class MainWindow(QMainWindow):
             if ext in (".png", ".svg", ".pdf"):
                 if isinstance(ds, GridDataset):
                     fig = grid_figure(ds, self.map.style())
+                elif isinstance(ds, VolumeDataset):
+                    from magsurvey.viz.volumes import volume_figure
+                    fig = volume_figure(ds, layer=self.map.depth.value(), cmap=self.map.style().cmap)
+                elif "section_model" in ds.meta.extra:
+                    from magsurvey.viz.sections import section_figure
+                    fig = section_figure(ds)
                 else:
                     fig = survey_figure(ds)
                 fig.savefig(path, dpi=300)
             elif isinstance(ds, GridDataset):
                 from magsurvey.io.grids import write_raster
                 write_raster(ds, path)
+            elif isinstance(ds, VolumeDataset):
+                from magsurvey.io.volumes import write_volume
+                write_volume(ds, path)
             elif ext == ".csv":
                 from magsurvey.io.export import write_csv
                 write_csv(ds, path)
@@ -1028,15 +1166,11 @@ class MainWindow(QMainWindow):
         self.refresh()
 
     def edit_survey_metadata(self):
-        txt = json.dumps(self.project.survey or {"survey_type": "", "client": "", "area": "", "dates": "",
-                                                 "instrument": "", "sensor_height_m": None, "line_spacing_m": None,
-                                                 "line_direction_deg": None, "base_station": ""}, indent=2)
-        new, ok = QInputDialog.getMultiLineText(self, "Survey metadata (JSON)", "Edit:", txt)
-        if ok:
-            try:
-                self.project.update_metadata(survey=json.loads(new))
-            except json.JSONDecodeError as exc:
-                show_error(self, "Invalid JSON", str(exc))
+        from magsurvey.gui.dialogs.survey_details import SurveyDetailsDialog
+
+        dlg = SurveyDetailsDialog(self, self.project.survey)
+        if dlg.exec() == QDialog.Accepted:
+            self.project.update_metadata(survey=dlg.values())
 
     def edit_notes(self):
         new, ok = QInputDialog.getMultiLineText(

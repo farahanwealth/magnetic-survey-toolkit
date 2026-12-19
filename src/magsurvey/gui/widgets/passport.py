@@ -12,7 +12,7 @@ import numpy as np
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout
 
-from magsurvey.core.dataset import GridDataset
+from magsurvey.core.dataset import GridDataset, VolumeDataset
 from magsurvey.gui.widgets.common import (
     CORRECTION_LABELS, ElidedLabel, button, clear_layout, kind_chip, label, status_chip,
 )
@@ -43,11 +43,14 @@ def dataset_facts(ds) -> list[tuple[str, str]]:
         filled = float(np.isfinite(ds.values).mean())
         out.append(("Size", f"{ds.nx} × {ds.ny} nodes · {_fmt_len(ds.dx, unit)} cells"
                     + (f" · {filled:.0%} filled" if filled < 0.995 else "")))
+    elif isinstance(ds, VolumeDataset):
+        out.append(("Size", f"{ds.nx} × {ds.ny} × {ds.nz} cells of {_fmt_len(ds.dx, unit)}, to "
+                            f"{_fmt_len(ds.depth_edges[-1], unit)} depth"))
     else:
         out.append(("Size", f"{ds.n_records:,} records"))
     out.append(("Unit", m.field_unit or "—"))
     out.append(("CRS", _crs_short(m.crs) if m.crs else "no CRS declared"))
-    if not isinstance(ds, GridDataset) and m.time_zone:
+    if m.time_zone and not isinstance(ds, (GridDataset, VolumeDataset)):
         out.append(("Time", f"UTC (clock declared as {m.time_zone})"))
     return out
 
@@ -116,7 +119,9 @@ class Passport(QFrame):
         facts = [v for k, v in dataset_facts(ds) if not (k == "CRS" and not m.crs)]
         self.facts.setText("   ·   ".join(facts))
         clear_layout(self.corr)
-        if m.corrections:
+        if m.field_kind.value == "model":
+            self.corr.addWidget(label("one possible explanation of the data", "faint"))
+        elif m.corrections:
             for c in m.corrections:
                 self.corr.addWidget(status_chip("✓ " + CORRECTION_LABELS.get(c, c), "ok",
                                                 "Correction recorded in this dataset's metadata"))
