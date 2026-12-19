@@ -92,8 +92,7 @@ python misfit_pattern.py                                # about 1 minute, needs 
 | `ore_outline.json` | The ore on the 2,475-foot level, digitised from the USGS mine map. It is used only to judge the result |
 | `misfit_pattern.py` | The synthetic test behind the program's warning about too large a data error |
 
-The numbers above were measured with magsurvey 0.1.1 plus the changes listed under
-*Unreleased* in the changelog.
+The numbers above were measured with the code released as magsurvey 0.2.0.
 
 ## Where the known geology comes from
 

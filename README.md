@@ -4,7 +4,7 @@ An open-source, Windows-friendly application and Python library for **importing,
 quality-controlling, correcting, gridding, transforming and interpreting magnetic
 survey data** — with complete processing provenance and validated algorithms.
 
-> **Status: 0.1.1 (alpha).** The scientific engine is tested against analytical
+> **Status: 0.2.0 (alpha).** The scientific engine is tested against analytical
 > solutions and independent implementations (see [docs/VALIDATION.md](docs/VALIDATION.md)).
 > It has also been run on real public data: raw airborne line data from a USGS
 > survey were processed end to end and compared with the published grid, and a survey
@@ -26,7 +26,7 @@ survey data** — with complete processing provenance and validated algorithms.
 | **Guided, not automatic** | The interface follows the processing chain, shows what each dataset *is* (field kind, CRS, corrections applied), suggests the sensible next step with the reason, and explains every operation (when to use it, pitfalls, how to check the result). Nothing is run or declared for you. |
 | **One engine, three interfaces** | Desktop GUI (PySide6), command line, and a plain Python API usable in Jupyter. |
 
-## Features (0.1.1; the [CHANGELOG](CHANGELOG.md) lists what is new since 0.1.0)
+## Features (0.2.0; the [CHANGELOG](CHANGELOG.md) lists what is new in each version)
 
 | Area | Implemented |
 |---|---|
@@ -61,11 +61,11 @@ git clone https://github.com/farahanwealth/magnetic-survey-toolkit.git
 cd magnetic-survey-toolkit
 python -m venv .venv
 .venv\Scripts\activate            # Windows  (source .venv/bin/activate on macOS/Linux)
-pip install -e ".[gui,geo]"      # engine + desktop GUI + GeoTIFF/GeoPackage support
+pip install -e ".[gui,geo,viz3d]"   # engine + desktop GUI + GeoTIFF/GeoPackage + 3D views on the graphics card
 ```
 
 Optional, for running the full test suite with independent oracles:
-`pip install -e ".[gui,geo,dev]"`.
+`pip install -e ".[gui,geo,viz3d,dev]"`.
 
 ## Quick start
 

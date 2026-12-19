@@ -29,7 +29,7 @@ and please report problems in the issue tracker.
   code-signed, so Windows SmartScreen may warn: click *More info*, then *Run anyway*. The `.sha256`
   file gives the zip's checksum (`certutil -hashfile <zip> SHA256`). `magsurvey.exe selftest`
   checks the installation.
-- **Python 3.10 or later, any system:** `pip install "magsurvey-{version}-py3-none-any.whl[gui,geo]"`,
+- **Python 3.10 or later, any system:** `pip install "magsurvey-{version}-py3-none-any.whl[gui,geo,viz3d]"`,
   or install from source as the README describes.
 
 ## Changes

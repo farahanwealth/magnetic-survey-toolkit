@@ -3,7 +3,7 @@
 **Scope.** This report covers what has been verified, against what, with which
 tolerance, and why that tolerance is appropriate. All numbers below were
 *measured* with the test suite and equivalent development scripts
-(magsurvey 0.1.1, Python 3.14, NumPy 2.5, SciPy 1.18, Windows 11). Run `pytest` to
+(magsurvey 0.2.0, Python 3.14, NumPy 2.5, SciPy 1.18, Windows 11). Run `pytest` to
 reproduce them; any failure is a regression.
 
 **What "verified" means here.** A feature counts as verified only when its output

@@ -5,6 +5,18 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-19
+
+Geosoft files are read without Oasis montaj; a profile can be modelled with bodies and a grid inverted for
+a 3-D susceptibility model; kriging, equivalent sources and 3D views are new. Modelling and inversion were
+tested on a survey over a mined orebody, and the write-up says which checks failed.
+
+**If you come from 0.1.1:**
+- Projects and recipes saved with 0.1.1 open and replay as before.
+- Maps open in other colours, and tie-line levelling has another default method (see *Changed* below).
+- Read the limits of the 3-D inversion before using a model: it assumes flat ground and one sensor height,
+  neglects self-demagnetisation, and draws bodies wider than they are.
+
 ### Added — Geosoft files
 - **Geosoft (Oasis montaj) databases (`.gdb`) are read** (`io/geosoft_gdb.py`): number, text and array
   channels (arrays of up to 16 values),

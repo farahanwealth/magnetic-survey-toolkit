@@ -3,7 +3,7 @@
 Priorities follow user value and scientific risk. Every item needs a reference and a
 validation test before it is marked done.
 
-## 0.2 — field-data readiness
+## 0.2 — field-data readiness (released as 0.2.0)
 
 Done (see the changelog and `docs/VALIDATION.md`):
 
@@ -27,7 +27,7 @@ Done (see the changelog and `docs/VALIDATION.md`):
 
 - ~~A real survey over known geology, inverted~~: USGS Pea Ridge, compared with the mine maps.
 
-Still open:
+Still open, for later versions:
 
 - More real deliverables from other producers (state surveys, marine data) and
   their format quirks.
